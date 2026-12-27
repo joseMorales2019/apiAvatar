@@ -1195,7 +1195,7 @@ def collect_peripherals_and_software():
     sn = platform.system()
     res = {"os_build":"","physical_disks":[],"gpu_details":[],"motherboard":{"manufacturer":"","product":"","serial":"","bios_vendor":"","bios_version":"","bios_date":"","firmware_mode":""},"chassis":{"chassis_type":"","manufacturer":"","serial":"","asset_tag":""},"power_plan":"","battery_health":"","peripherals":{"input":[],"output":[],"mixed_network":[]},"drivers":[],"installed_apps":[]}
     if sn == "Windows":
-        ps = """
+        ps = r"""
         $ErrorActionPreference='SilentlyContinue'
         $os=Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber,OSArchitecture
         $mb=Get-CimInstance Win32_BaseBoard|Select-Object Manufacturer,Product,SerialNumber
@@ -1206,10 +1206,10 @@ def collect_peripherals_and_software():
         $pnp=Get-CimInstance Win32_PnPEntity|Where-Object {$_.Status -eq 'OK' -and $_.PNPClass -in @('Keyboard','Mouse','Camera','Image','AudioEndpoint','MEDIA','Monitor','Printer','USB','HIDClass','Bluetooth','Net')} | Select-Object -First 90 Name,PNPClass,Manufacturer
         $prn=Get-CimInstance Win32_Printer|Select-Object -First 15 Name,PortName,PrinterStatus,Default
         $drv=Get-CimInstance Win32_PnPSignedDriver|Where-Object {$_.DeviceName -and $_.DeviceClass -in @('DISPLAY','NET','MEDIA','DISKDRIVE','USB','BLUETOOTH','KEYBOARD','MOUSE','HIDCLASS','SYSTEM','PROCESSOR')} | Select-Object -First 60 DeviceName,DeviceClass,DriverVersion,Manufacturer
-        $apps=@(); foreach($rp in @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')){ $apps += Get-ItemProperty $rp -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object DisplayName,DisplayVersion,Publisher }
+        $apps=@(); foreach($rp in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')){ $apps += Get-ItemProperty $rp -ErrorAction SilentlyContinue | Where-Object {$_.DisplayName} | Select-Object DisplayName,DisplayVersion,Publisher }
         $apps = $apps | Sort-Object DisplayName -Unique | Select-Object -First 120
         $pp = (powercfg /getactivescheme 2>$null) -join ' '
-        $fw = if (Test-Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State') { 'UEFI' } else { 'BIOS/Legacy' }
+        $fw = if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State') { 'UEFI' } else { 'BIOS/Legacy' }
         @{os=$os;mb=$mb;bios=$bios;enc=$enc;pd=$pd;gpu=$gpu;pnp=$pnp;prn=$prn;drv=$drv;apps=$apps;pp=$pp;fw=$fw} | ConvertTo-Json -Depth 4 -Compress
         """
         d = run_ps_json(ps, timeout=18)
@@ -1220,7 +1220,7 @@ def collect_peripherals_and_software():
             if isinstance(mb, dict): res["motherboard"].update({"manufacturer": _clean_placeholder(mb.get("Manufacturer")), "product": _clean_placeholder(mb.get("Product")), "serial": _clean_placeholder(mb.get("SerialNumber"))})
             bios = d.get("bios")
             if isinstance(bios, dict):
-                rd = str(bios.get("ReleaseDate") or ""); mdt = re.search(r"(\\d{4}-\\d{2}-\\d{2})", rd)
+                rd = str(bios.get("ReleaseDate") or ""); mdt = re.search(r"(\d{4}-\d{2}-\d{2})", rd)
                 res["motherboard"].update({"bios_vendor": _clean_placeholder(bios.get("Manufacturer")), "bios_version": _clean_placeholder(bios.get("SMBIOSBIOSVersion")), "bios_date": mdt.group(1) if mdt else rd[:10]})
             res["motherboard"]["firmware_mode"] = str(d.get("fw") or "")
             enc = d.get("enc")
@@ -1251,7 +1251,7 @@ def collect_peripherals_and_software():
             for ap in _as_list(d.get("apps"))[:120]:
                 if isinstance(ap, dict) and ap.get("DisplayName"):
                     an = str(ap["DisplayName"])[:110]; res["installed_apps"].append({"name": an, "version": str(ap.get("DisplayVersion") or "")[:40], "publisher": str(ap.get("Publisher") or "")[:64], "category": _classify_app_category(an)})
-            m_pp = re.search(r"\\(([^)]+)\\)", str(d.get("pp") or ""))
+            m_pp = re.search(r"\(([^)]+)\)", str(d.get("pp") or ""))
             if m_pp: res["power_plan"] = m_pp.group(1)[:64]
     elif sn == "Darwin":
         try:
@@ -1308,7 +1308,7 @@ def collect_peripherals_and_software():
         for l in run_cmd(["sh","-c","lsmod 2>/dev/null | tail -n +2 | head -n 30"]).splitlines():
             pts = l.split()
             if pts: res["drivers"].append({"name": pts[0][:110], "device_class": "Kernel", "version": platform.release()[:40], "provider": "Linux", "status": "OK"})
-        for l in run_cmd(["sh","-c","dpkg-query -W -f='\${Package}|\${Version}\\n' 2>/dev/null | grep -iE 'chrome|firefox|code|libreoffice|vlc|gimp|python3|git|docker|node|curl|nginx|postgres' | head -n 60"]).splitlines():
+        for l in run_cmd(["sh","-c","dpkg-query -W -f='${Package}|${Version}\n' 2>/dev/null | grep -iE 'chrome|firefox|code|libreoffice|vlc|gimp|python3|git|docker|node|curl|nginx|postgres' | head -n 60"]).splitlines():
             if "|" in l: pn, pv = l.split("|",1); res["installed_apps"].append({"name": pn.strip()[:110], "version": pv.strip()[:40], "publisher": "Paquete Linux", "category": _classify_app_category(pn)})
     return res
 
@@ -1438,7 +1438,7 @@ def collect_disks():
                 disks.append({"mount": p.mountpoint, "device": p.device, "fstype": p.fstype, "total_gb": round(u.total/gb,1), "used_gb": round(u.used/gb,1), "free_gb": round(u.free/gb,1), "percent": round(u.percent,1)})
             except Exception: pass
     if not disks:
-        roots = [f"{d}:\\\\" for d in "CDEFGH" if os.path.exists(f"{d}:\\\\")] if os.name == "nt" else [p for p in ("/","/sdcard","/storage/emulated/0") if os.path.exists(p)]
+        roots = [f"{d}:\\" for d in "CDEFGH" if os.path.exists(f"{d}:\\")] if os.name == "nt" else [p for p in ("/","/sdcard","/storage/emulated/0") if os.path.exists(p)]
         for r in (roots or ["/"])[:6]:
             try:
                 u = shutil.disk_usage(r); pct = round((u.used/u.total)*100,1) if u.total else 0.0
@@ -1583,7 +1583,7 @@ def _get_monitor_rects():
         except Exception: pass
     if ia:
         for cmd in (["wm","size"],["dumpsys","window","displays"]):
-            out = run_cmd(cmd, 4); mov = re.findall(r"(?:Override|Physical)\\s+size:\\s*(\\d+)x(\\d+)", out, re.I) or re.findall(r"cur=(\\d+)x(\\d+)", out, re.I)
+            out = run_cmd(cmd, 4); mov = re.findall(r"(?:Override|Physical)\s+size:\s*(\d+)x(\d+)", out, re.I) or re.findall(r"cur=(\d+)x(\d+)", out, re.I)
             if mov and int(mov[-1][0]) > 0: return [{"left":0,"top":0,"width":int(mov[-1][0]),"height":int(mov[-1][1])}]
     if sn == "Windows":
         try:
@@ -1597,16 +1597,16 @@ def _get_monitor_rects():
             d = cg.CGMainDisplayID(); w, h = int(cg.CGDisplayPixelsWide(d)), int(cg.CGDisplayPixelsHigh(d))
             if w > 0 and h > 0: return [{"left":0,"top":0,"width":w,"height":h}]
         except Exception: pass
-        m = re.search(r"Resolution:\\s*(\\d+)\\s*x\\s*(\\d+)", run_cmd(["system_profiler","SPDisplaysDataType"], 6))
+        m = re.search(r"Resolution:\s*(\d+)\s*x\s*(\d+)", run_cmd(["system_profiler","SPDisplaysDataType"], 6))
         if m: return [{"left":0,"top":0,"width":int(m.group(1)),"height":int(m.group(2))}]
     if sn == "Linux" and not ia:
         env = _linux_gui_env()
         if shutil.which("xrandr") and env.get("DISPLAY"):
             try:
-                xm = [ {"left":int(m.group(3)),"top":int(m.group(4)),"width":int(m.group(1)),"height":int(m.group(2))} for l in (subprocess.run(["xrandr","--current"],env=env,capture_output=True,text=True,timeout=4).stdout or "").splitlines() if " connected" in l for m in [re.search(r"(\\d+)x(\\d+)\\+(-?\\d+)\\+(-?\\d+)", l)] if m ]
+                xm = [ {"left":int(m.group(3)),"top":int(m.group(4)),"width":int(m.group(1)),"height":int(m.group(2))} for l in (subprocess.run(["xrandr","--current"],env=env,capture_output=True,text=True,timeout=4).stdout or "").splitlines() if " connected" in l for m in [re.search(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", l)] if m ]
                 if xm: return xm
             except Exception: pass
-        for tool, pat in (("wlr-randr", r"(\\d+)x(\\d+)\\s+px"),("xdpyinfo", r"dimensions:\\s*(\\d+)x(\\d+)\\s+pixels")):
+        for tool, pat in (("wlr-randr", r"(\d+)x(\d+)\s+px"),("xdpyinfo", r"dimensions:\s*(\d+)x(\d+)\s+pixels")):
             if shutil.which(tool):
                 try:
                     m = re.search(pat, subprocess.run([tool], env=env, capture_output=True, text=True, timeout=4).stdout or "")
@@ -1685,7 +1685,7 @@ def _win_capture_gdiplus(mon, max_w, q):
 
 def _win_capture_ps(mi, max_w):
     tmp = os.path.join(tempfile.gettempdir(), f"it_rd_ps_{os.getpid()}.jpg")
-    ps = f"Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$s=[System.Windows.Forms.Screen]::AllScreens;$m=$s[{int(mi) if mi<8 else 0}];$b=$m.Bounds;$tw=[Math]::Min({int(max_w)},$b.Width);$th=[int][Math]::Max(1,$b.Height*($tw/$b.Width));$bm=New-Object System.Drawing.Bitmap($tw,$th);$g=[System.Drawing.Graphics]::FromImage($bm);$tmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height);$gt=[System.Drawing.Graphics]::FromImage($tmp);$gt.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);$g.DrawImage($tmp,0,0,$tw,$th);$bm.Save('{tmp.replace(chr(39),chr(39)*2)}',[System.Drawing.Imaging.ImageFormat]::Jpeg);$gt.Dispose();$tmp.Dispose();$g.Dispose();$bm.Dispose();Write-Output ($tw.ToString()+'x'+$th.ToString())"
+    ps = r"Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$s=[System.Windows.Forms.Screen]::AllScreens;$m=$s[" + str(int(mi) if mi<8 else 0) + r"];$b=$m.Bounds;$tw=[Math]::Min(" + str(int(max_w)) + r",$b.Width);$th=[int][Math]::Max(1,$b.Height*($tw/$b.Width));$bm=New-Object System.Drawing.Bitmap($tw,$th);$g=[System.Drawing.Graphics]::FromImage($bm);$tmp=New-Object System.Drawing.Bitmap($b.Width,$b.Height);$gt=[System.Drawing.Graphics]::FromImage($tmp);$gt.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);$g.DrawImage($tmp,0,0,$tw,$th);$bm.Save('" + tmp.replace("'", "''") + r"',[System.Drawing.Imaging.ImageFormat]::Jpeg);$gt.Dispose();$tmp.Dispose();$g.Dispose();$bm.Dispose();Write-Output ($tw.ToString()+'x'+$th.ToString())"
     try:
         out = run_ps(ps, 10)
         if os.path.exists(tmp) and os.path.getsize(tmp) > 100:
@@ -1698,9 +1698,9 @@ def _win_capture_ps(mi, max_w):
     return None, 0, 0
 
 def _read_img_dims(b):
-    if b.startswith(b"\\x89PNG\\r\\n\\x1a\\n") and len(b) >= 24:
+    if b.startswith(b"\x89PNG\r\n\x1a\n") and len(b) >= 24:
         return int.from_bytes(b[16:20],"big"), int.from_bytes(b[20:24],"big")
-    if b.startswith(b"\\xff\\xd8"):
+    if b.startswith(b"\xff\xd8"):
         i = 2
         while i + 9 < len(b):
             if b[i] != 0xFF: i += 1; continue
@@ -1719,7 +1719,7 @@ def _finalize_img_file(raw_p, max_w, q):
             if im.mode != "RGB": im = im.convert("RGB")
             if im.width > max_w: im = im.resize((max_w, max(1, int(im.height*(max_w/float(im.width))))))
             buf = io.BytesIO(); im.save(buf, format="JPEG", quality=q, optimize=True); return buf.getvalue(), "image/jpeg", im.width, im.height
-        rb = open(raw_p,"rb").read(); is_png = rb[:8] == b"\\x89PNG\\r\\n\\x1a\\n"; rw, rh = _read_img_dims(rb)
+        rb = open(raw_p,"rb").read(); is_png = rb[:8] == b"\x89PNG\r\n\x1a\n"; rw, rh = _read_img_dims(rb)
         if is_png or rw > max_w or len(rb) > 220_000:
             if platform.system() == "Darwin" and shutil.which("sips"): subprocess.run(["sips","-s","format","jpeg","-s","formatOptions",str(q),"-Z",str(max_w),raw_p,"--out",cj],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             elif shutil.which("magick") or shutil.which("convert"): subprocess.run([shutil.which("magick") or shutil.which("convert"),raw_p,"-resize",f"{max_w}x>","-quality",str(q),cj],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -1820,8 +1820,8 @@ def _send_win_unicode(text):
         class _U(ctypes.Union): _fields_=[("mi",MI),("ki",KI),("hi",HI)]
         _anonymous_=("u",); _fields_=[("type",ctypes.c_ulong),("u",_U)]
     u32.SendInput.argtypes=[ctypes.c_uint,ctypes.POINTER(INP),ctypes.c_int]
-    for ch in str(text or "").replace("\\r\\n","\\n").replace("\\r","\\n"):
-        if ch in ("\\n","\\t"): vk = 0x0D if ch=="\\n" else 0x09; _win_key_event(vk,False); _win_key_event(vk,True); continue
+    for ch in str(text or "").replace("\r\n","\n").replace("\r","\n"):
+        if ch in ("\n","\t"): vk = 0x0D if ch=="\n" else 0x09; _win_key_event(vk,False); _win_key_event(vk,True); continue
         raw = ch.encode("utf-16-le")
         for i in range(0,len(raw),2):
             cu = int.from_bytes(raw[i:i+2],"little"); d, u = INP(type=1), INP(type=1); d.ki = KI(0,cu,0x0004,0,0); u.ki = KI(0,cu,0x0006,0,0)
@@ -1836,7 +1836,7 @@ def _resolve_path(rp):
             for c in ("/sdcard/Download",os.path.join(h,"storage","downloads"),os.path.join(h,"Downloads")):
                 if os.path.isdir(c): return c
         return os.path.join(h,"Downloads")
-    if "\\x00" in rp: raise ValueError("Ruta invalida.")
+    if "\x00" in rp: raise ValueError("Ruta invalida.")
     return os.path.abspath(rp)
 
 def _get_clip():
@@ -1896,7 +1896,7 @@ def _mac_send_key(k, mods=None):
     kl = str(k or "").lower()
     if kl in _MAC_KC: sc = f'tell application "System Events" to key code {_MAC_KC[kl]}{uc}'
     elif len(str(k or "")) == 1:
-        ch_esc = str(k).replace("\\\\","\\\\\\\\").replace('"','\\\\"')
+        ch_esc = str(k).replace("\\","\\\\").replace('"','\\"')
         sc = f'tell application "System Events" to keystroke "{ch_esc}"{uc}'
     else: return False
     return subprocess.run(["osascript","-e",sc],timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0
@@ -2099,13 +2099,13 @@ def execute_remote_command(cmd):
                 if pl.get("press_enter"): _win_key_event(0x0D,False); _win_key_event(0x0D,True)
             elif ia and shutil.which("input"):
                 if any(ord(c)>126 for c in txt) and shutil.which("termux-clipboard-set"): _set_clip(txt); time.sleep(0.04); ok, er = _and_run(["input","keyevent","279"],5)
-                else: ok, er = _and_run(["input","text",txt.replace(" ","%s").replace("\\n","")],8)
+                else: ok, er = _and_run(["input","text",txt.replace(" ","%s").replace("\n","")],8)
                 if not ok: return done(False, er)
                 if pl.get("press_enter"): _and_run(["input","keyevent","66"],4)
             elif sn == "Darwin":
-                if len(txt)>60 or "\\n" in txt or "\\r" in txt or any(ord(c)>126 for c in txt): _set_clip(txt); time.sleep(0.04); _mac_send_key("v",["command"])
+                if len(txt)>60 or "\n" in txt or "\r" in txt or any(ord(c)>126 for c in txt): _set_clip(txt); time.sleep(0.04); _mac_send_key("v",["command"])
                 else:
-                    t_esc = txt.replace("\\\\","\\\\\\\\").replace('"','\\\\"')
+                    t_esc = str(text).replace("\\","\\\\").replace('"','\\"')
                     subprocess.run(["osascript","-e",f'tell application "System Events" to keystroke "{t_esc}"'],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 if pl.get("press_enter"): time.sleep(0.02); _mac_send_key("return")
             elif has_pg:
@@ -2147,7 +2147,7 @@ def execute_remote_command(cmd):
                 elif sn == "Linux" and shutil.which("xdg-open"): subprocess.Popen(["xdg-open",tgt],env=env)
                 else: webbrowser.open(tgt)
                 return done(True, f"URL abierta: {tgt}")
-            if not re.match(r"^[A-Za-z0-9_\\.\\-\\s:/\\\\]+$", tgt): return done(False, "Aplicacion no permitida.")
+            if not re.match(r"^[A-Za-z0-9_\.\-\s:/\\\]+$", tgt): return done(False, "Aplicacion no permitida.")
             if sn == "Windows": os.startfile(tgt)
             elif sn == "Darwin": subprocess.Popen(["open","-a",tgt])
             elif ia: subprocess.Popen(["monkey","-p",tgt,"-c","android.intent.category.LAUNCHER","1"] if ("." in tgt and shutil.which("monkey")) else (["termux-open",tgt] if shutil.which("termux-open") else [tgt]))
@@ -2205,11 +2205,11 @@ def execute_remote_command(cmd):
                 procs.sort(key=lambda x: x.get("mem_mb") or 0, reverse=True); procs = procs[:80]
             elif sn == "Windows":
                 for row in csv.reader(io.StringIO(run_cmd(["tasklist","/FO","CSV","/NH"],10))):
-                    if len(row) >= 5 and len(procs) < 80: procs.append({"pid":int(re.sub(r"[^\\d]","",row[1]) or 0),"name":row[0][:80],"mem_mb":round(int(re.sub(r"[^\\d]","",row[4]) or 0)/1024.0,1)})
+                    if len(row) >= 5 and len(procs) < 80: procs.append({"pid":int(re.sub(r"[^\d]","",row[1]) or 0),"name":row[0][:80],"mem_mb":round(int(re.sub(r"[^\d]","",row[4]) or 0)/1024.0,1)})
             else:
                 for l in (run_cmd(["ps","-eo","pid,comm,pcpu,rss","--no-headers"],8) or run_cmd(["ps","-A","-o","PID,NAME,RSS"],8)).splitlines()[:80]:
                     ps = l.split()
-                    if len(ps)>=3 and ps[0].isdigit(): procs.append({"pid":int(ps[0]),"name":ps[1][:80],"cpu_percent":float(ps[2]) if len(ps)>=4 and re.match(r"^[\\d.]+$",ps[2]) else 0.0,"mem_mb":round(int(ps[3 if len(ps)>=4 else 2])/1024.0,1) if ps[3 if len(ps)>=4 else 2].isdigit() else 0.0})
+                    if len(ps)>=3 and ps[0].isdigit(): procs.append({"pid":int(ps[0]),"name":ps[1][:80],"cpu_percent":float(ps[2]) if len(ps)>=4 and re.match(r"^[\d.]+$",ps[2]) else 0.0,"mem_mb":round(int(ps[3 if len(ps)>=4 else 2])/1024.0,1) if ps[3 if len(ps)>=4 else 2].isdigit() else 0.0})
             return done(True, f"{len(procs)} procesos", {"processes": procs})
         if ctype == "process_kill":
             pid = int(pl.get("pid") or 0)
@@ -2228,7 +2228,7 @@ def execute_remote_command(cmd):
             return done(True, f"{len(ents)} elementos", {"path":tgt,"parent":os.path.dirname(tgt),"entries":ents})
         if ctype == "file_mkdir":
             bd, nm = _resolve_path(str(pl.get("dir_path") or "")), str(pl.get("name") or "").strip()
-            if not nm or os.sep in nm or "/" in nm or "\\\\" in nm or nm in (".",".."): return done(False, "Nombre invalido.")
+            if not nm or os.sep in nm or "/" in nm or "\\" in nm or nm in (".",".."): return done(False, "Nombre invalido.")
             os.makedirs(os.path.join(bd,nm), exist_ok=True); return done(True, f"Carpeta creada: {nm}")
         if ctype == "file_delete":
             tgt = _resolve_path(str(pl.get("path") or ""))
@@ -2253,8 +2253,8 @@ def execute_remote_command(cmd):
             cs = str(pl.get("command") or "").strip()[:1000]
             if not cs: return done(False, "Comando vacio.")
             pr = subprocess.run(["powershell","-NoProfile","-Command",cs] if sn=="Windows" else ["sh","-c",cs], capture_output=True, text=True, timeout=15, encoding="utf-8", errors="replace")
-            comb = ((pr.stdout or "") + (("\\n" + pr.stderr) if pr.stderr else "")).strip()
-            if len(comb) > 16000: comb = comb[:16000] + "\\n...[truncado]"
+            comb = ((pr.stdout or "") + (("\n" + pr.stderr) if pr.stderr else "")).strip()
+            if len(comb) > 16000: comb = comb[:16000] + "\n...[truncado]"
             return done(pr.returncode == 0, f"Salida: {pr.returncode}", {"output":comb or "(Sin salida)","code":pr.returncode})
         return done(False, f"No soportado: {ctype}")
     except subprocess.TimeoutExpired: return done(False, "Tiempo agotado.")
@@ -2459,7 +2459,8 @@ if __name__ == "__main__":
     finally:
         try:
             if os.path.exists(PID_FILE) and open(PID_FILE,"r",encoding="utf-8",errors="ignore").read().strip()==str(os.getpid()): os.remove(PID_FILE)
-        except Exception: pass`;
+        except Exception: pass
+`;
 };
 
 const issueCompanyBridgeToken = (companyId) => {
