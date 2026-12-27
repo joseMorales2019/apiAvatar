@@ -1,4 +1,4 @@
-//apiAvatarArchivoserver.js
+//apiAvatar
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -1438,7 +1438,7 @@ def collect_disks():
                 disks.append({"mount": p.mountpoint, "device": p.device, "fstype": p.fstype, "total_gb": round(u.total/gb,1), "used_gb": round(u.used/gb,1), "free_gb": round(u.free/gb,1), "percent": round(u.percent,1)})
             except Exception: pass
     if not disks:
-        roots = [f"{d}:\\" for d in "CDEFGH" if os.path.exists(f"{d}:\\")] if os.name == "nt" else [p for p in ("/","/sdcard","/storage/emulated/0") if os.path.exists(p)]
+        roots = ["C:\\\\", "D:\\\\", "E:\\\\", "F:\\\\", "G:\\\\", "H:\\\\"] if os.name == "nt" else [p for p in ("/","/sdcard","/storage/emulated/0") if os.path.exists(p)]
         for r in (roots or ["/"])[:6]:
             try:
                 u = shutil.disk_usage(r); pct = round((u.used/u.total)*100,1) if u.total else 0.0
@@ -1559,7 +1559,7 @@ def sync_to_supabase(pl):
     if ex and ex.get("id"): _supabase_request("PATCH", f"it_equipment?id=eq.{urllib.parse.quote(str(ex['id']),safe='')}", rec); return 204, "actualizado"
     st, _ = _supabase_request("POST", "it_equipment", rec); return st, "registrado"
 
-// ESCRITORIO REMOTO EN VIVO (v3.2.0) - WIN / LINUX / MACOS / ANDROID
+# ESCRITORIO REMOTO EN VIVO (v3.2.0) - WIN / LINUX / MACOS / ANDROID
 _WIN_VK = {"backspace":0x08,"tab":0x09,"enter":0x0D,"return":0x0D,"shift":0x10,"ctrl":0x11,"control":0x11,"alt":0x12,"pause":0x13,"capslock":0x14,"escape":0x1B,"esc":0x1B,"space":0x20," ":0x20,"pageup":0x21,"pagedown":0x22,"end":0x23,"home":0x24,"arrowleft":0x25,"left":0x25,"arrowup":0x26,"up":0x26,"arrowright":0x27,"right":0x27,"arrowdown":0x28,"down":0x28,"printscreen":0x2C,"insert":0x2D,"delete":0x2E,"del":0x2E,"meta":0x5B,"win":0x5B,"super":0x5B,"command":0x5B,"contextmenu":0x5D,"apps":0x5D,"numlock":0x90,"scrolllock":0x91,"f1":0x70,"f2":0x71,"f3":0x72,"f4":0x73,"f5":0x74,"f6":0x75,"f7":0x76,"f8":0x77,"f9":0x78,"f10":0x79,"f11":0x7A,"f12":0x7B,"vol_mute":0xAD,"vol_down":0xAE,"vol_up":0xAF,"media_next":0xB0,"media_prev":0xB1,"media_play":0xB3}
 _WIN_EXT = {0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2C,0x2D,0x2E,0x5B,0x5C,0x5D,0x90}
 _LIN_K = {"backspace":"BackSpace","tab":"Tab","enter":"Return","return":"Return","pause":"Pause","capslock":"Caps_Lock","escape":"Escape","esc":"Escape","space":"space"," ":"space","pageup":"Prior","pagedown":"Next","end":"End","home":"Home","arrowleft":"Left","left":"Left","arrowup":"Up","up":"Up","arrowright":"Right","right":"Right","arrowdown":"Down","down":"Down","printscreen":"Print","insert":"Insert","delete":"Delete","del":"Delete","contextmenu":"Menu","apps":"Menu","numlock":"Num_Lock","scrolllock":"Scroll_Lock","f1":"F1","f2":"F2","f3":"F3","f4":"F4","f5":"F5","f6":"F6","f7":"F7","f8":"F8","f9":"F9","f10":"F10","f11":"F11","f12":"F12","vol_mute":"XF86AudioMute","vol_down":"XF86AudioLowerVolume","vol_up":"XF86AudioRaiseVolume","media_next":"XF86AudioNext","media_prev":"XF86AudioPrev","media_play":"XF86AudioPlay","-":"minus","+":"plus","=":"equal",".":"period",",":"comma","/":"slash"}
@@ -1698,9 +1698,9 @@ def _win_capture_ps(mi, max_w):
     return None, 0, 0
 
 def _read_img_dims(b):
-    if b.startswith(b"\x89PNG\r\n\x1a\n") and len(b) >= 24:
+    if b.startswith(bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) and len(b) >= 24:
         return int.from_bytes(b[16:20],"big"), int.from_bytes(b[20:24],"big")
-    if b.startswith(b"\xff\xd8"):
+    if b.startswith(bytes([0xFF, 0xD8])):
         i = 2
         while i + 9 < len(b):
             if b[i] != 0xFF: i += 1; continue
@@ -1719,7 +1719,7 @@ def _finalize_img_file(raw_p, max_w, q):
             if im.mode != "RGB": im = im.convert("RGB")
             if im.width > max_w: im = im.resize((max_w, max(1, int(im.height*(max_w/float(im.width))))))
             buf = io.BytesIO(); im.save(buf, format="JPEG", quality=q, optimize=True); return buf.getvalue(), "image/jpeg", im.width, im.height
-        rb = open(raw_p,"rb").read(); is_png = rb[:8] == b"\x89PNG\r\n\x1a\n"; rw, rh = _read_img_dims(rb)
+        rb = open(raw_p,"rb").read(); is_png = rb[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]); rw, rh = _read_img_dims(rb)
         if is_png or rw > max_w or len(rb) > 220_000:
             if platform.system() == "Darwin" and shutil.which("sips"): subprocess.run(["sips","-s","format","jpeg","-s","formatOptions",str(q),"-Z",str(max_w),raw_p,"--out",cj],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             elif shutil.which("magick") or shutil.which("convert"): subprocess.run([shutil.which("magick") or shutil.which("convert"),raw_p,"-resize",f"{max_w}x>","-quality",str(q),cj],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -1820,8 +1820,8 @@ def _send_win_unicode(text):
         class _U(ctypes.Union): _fields_=[("mi",MI),("ki",KI),("hi",HI)]
         _anonymous_=("u",); _fields_=[("type",ctypes.c_ulong),("u",_U)]
     u32.SendInput.argtypes=[ctypes.c_uint,ctypes.POINTER(INP),ctypes.c_int]
-    for ch in str(text or "").replace("\r\n","\n").replace("\r","\n"):
-        if ch in ("\n","\t"): vk = 0x0D if ch=="\n" else 0x09; _win_key_event(vk,False); _win_key_event(vk,True); continue
+    for ch in str(text or "").replace(chr(13)+chr(10), chr(10)).replace(chr(13), chr(10)):
+        if ch in (chr(10), chr(9)): vk = 0x0D if ch == chr(10) else 0x09; _win_key_event(vk,False); _win_key_event(vk,True); continue
         raw = ch.encode("utf-16-le")
         for i in range(0,len(raw),2):
             cu = int.from_bytes(raw[i:i+2],"little"); d, u = INP(type=1), INP(type=1); d.ki = KI(0,cu,0x0004,0,0); u.ki = KI(0,cu,0x0006,0,0)
@@ -1836,7 +1836,7 @@ def _resolve_path(rp):
             for c in ("/sdcard/Download",os.path.join(h,"storage","downloads"),os.path.join(h,"Downloads")):
                 if os.path.isdir(c): return c
         return os.path.join(h,"Downloads")
-    if "\x00" in rp: raise ValueError("Ruta invalida.")
+    if "\\x00" in rp: raise ValueError("Ruta invalida.")
     return os.path.abspath(rp)
 
 def _get_clip():
@@ -1896,7 +1896,7 @@ def _mac_send_key(k, mods=None):
     kl = str(k or "").lower()
     if kl in _MAC_KC: sc = f'tell application "System Events" to key code {_MAC_KC[kl]}{uc}'
     elif len(str(k or "")) == 1:
-        ch_esc = str(k).replace("\\","\\\\").replace('"','\\"')
+        ch_esc = str(k).replace(chr(92), chr(92)+chr(92)).replace(chr(34), chr(92)+chr(34))
         sc = f'tell application "System Events" to keystroke "{ch_esc}"{uc}'
     else: return False
     return subprocess.run(["osascript","-e",sc],timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0
@@ -2099,13 +2099,13 @@ def execute_remote_command(cmd):
                 if pl.get("press_enter"): _win_key_event(0x0D,False); _win_key_event(0x0D,True)
             elif ia and shutil.which("input"):
                 if any(ord(c)>126 for c in txt) and shutil.which("termux-clipboard-set"): _set_clip(txt); time.sleep(0.04); ok, er = _and_run(["input","keyevent","279"],5)
-                else: ok, er = _and_run(["input","text",txt.replace(" ","%s").replace("\n","")],8)
+                else: ok, er = _and_run(["input","text",txt.replace(" ","%s").replace(chr(10),"")],8)
                 if not ok: return done(False, er)
                 if pl.get("press_enter"): _and_run(["input","keyevent","66"],4)
             elif sn == "Darwin":
-                if len(txt)>60 or "\n" in txt or "\r" in txt or any(ord(c)>126 for c in txt): _set_clip(txt); time.sleep(0.04); _mac_send_key("v",["command"])
+                if len(txt)>60 or chr(10) in txt or chr(13) in txt or any(ord(c)>126 for c in txt): _set_clip(txt); time.sleep(0.04); _mac_send_key("v",["command"])
                 else:
-                    t_esc = str(text).replace("\\","\\\\").replace('"','\\"')
+                    t_esc = str(txt).replace(chr(92), chr(92)+chr(92)).replace(chr(34), chr(92)+chr(34))
                     subprocess.run(["osascript","-e",f'tell application "System Events" to keystroke "{t_esc}"'],timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 if pl.get("press_enter"): time.sleep(0.02); _mac_send_key("return")
             elif has_pg:
@@ -2228,7 +2228,7 @@ def execute_remote_command(cmd):
             return done(True, f"{len(ents)} elementos", {"path":tgt,"parent":os.path.dirname(tgt),"entries":ents})
         if ctype == "file_mkdir":
             bd, nm = _resolve_path(str(pl.get("dir_path") or "")), str(pl.get("name") or "").strip()
-            if not nm or os.sep in nm or "/" in nm or "\\" in nm or nm in (".",".."): return done(False, "Nombre invalido.")
+            if not nm or os.sep in nm or "/" in nm or chr(92) in nm or nm in (".",".."): return done(False, "Nombre invalido.")
             os.makedirs(os.path.join(bd,nm), exist_ok=True); return done(True, f"Carpeta creada: {nm}")
         if ctype == "file_delete":
             tgt = _resolve_path(str(pl.get("path") or ""))
@@ -2253,8 +2253,8 @@ def execute_remote_command(cmd):
             cs = str(pl.get("command") or "").strip()[:1000]
             if not cs: return done(False, "Comando vacio.")
             pr = subprocess.run(["powershell","-NoProfile","-Command",cs] if sn=="Windows" else ["sh","-c",cs], capture_output=True, text=True, timeout=15, encoding="utf-8", errors="replace")
-            comb = ((pr.stdout or "") + (("\n" + pr.stderr) if pr.stderr else "")).strip()
-            if len(comb) > 16000: comb = comb[:16000] + "\n...[truncado]"
+            comb = ((pr.stdout or "") + ((chr(10) + pr.stderr) if pr.stderr else "")).strip()
+            if len(comb) > 16000: comb = comb[:16000] + chr(10) + "...[truncado]"
             return done(pr.returncode == 0, f"Salida: {pr.returncode}", {"output":comb or "(Sin salida)","code":pr.returncode})
         return done(False, f"No soportado: {ctype}")
     except subprocess.TimeoutExpired: return done(False, "Tiempo agotado.")
