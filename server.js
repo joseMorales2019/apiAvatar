@@ -1,4 +1,4 @@
-//apiAvatar
+//apiAvatarArchivoserver.js
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -1308,7 +1308,7 @@ def collect_peripherals_and_software():
         for l in run_cmd(["sh","-c","lsmod 2>/dev/null | tail -n +2 | head -n 30"]).splitlines():
             pts = l.split()
             if pts: res["drivers"].append({"name": pts[0][:110], "device_class": "Kernel", "version": platform.release()[:40], "provider": "Linux", "status": "OK"})
-        for l in run_cmd(["sh","-c","dpkg-query -W -f='\x24{Package}|\x24{Version}\n' 2>/dev/null | grep -iE 'chrome|firefox|code|libreoffice|vlc|gimp|python3|git|docker|node|curl|nginx|postgres' | head -n 60"]).splitlines():
+        for l in run_cmd(["sh","-c","dpkg-query -W -f='" + String.fromCharCode(36) + "{Package}|" + String.fromCharCode(36) + "{Version}\\n' 2>/dev/null | grep -iE 'chrome|firefox|code|libreoffice|vlc|gimp|python3|git|docker|node|curl|nginx|postgres' | head -n 60"]).splitlines():
             if "|" in l: pn, pv = l.split("|",1); res["installed_apps"].append({"name": pn.strip()[:110], "version": pv.strip()[:40], "publisher": "Paquete Linux", "category": _classify_app_category(pn)})
     return res
 
