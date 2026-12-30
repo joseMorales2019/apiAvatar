@@ -706,9 +706,19 @@ app.post("/api/ui-tars/act", async (req, res) => {
       pageTitle,
       sameOriginAccessible,
       interactiveElements,
+      visualLandmarks,
+      ocrElements,
       pageTextSummary,
+      screenshotBase64,
+      previousScreenshotBase64,
+      frameComparison,
+      stepTracking,
+      visualContext,
       stepHistory,
       selectedModel,
+      screenHealth,
+      lastActionOutcome,
+      displayMode,
     } = req.body || {};
 
     if (!prompt || typeof prompt !== "string") {
@@ -716,11 +726,101 @@ app.post("/api/ui-tars/act", async (req, res) => {
     }
 
     const xaiKey = (process.env.XAI_API_KEY || process.env.GROK_API_KEY || "").trim();
+    const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
     const compactElements = Array.isArray(interactiveElements)
       ? interactiveElements.slice(0, 90)
       : [];
+    const compactLandmarks = Array.isArray(visualLandmarks)
+      ? visualLandmarks.slice(0, 90)
+      : [];
+    const compactOcr = Array.isArray(ocrElements)
+      ? ocrElements.slice(0, 90)
+      : [];
 
-    const systemInstruction = `Eres UI-TARS Desktop 3.0 impulsado por Grok 4.7 (xAI), un agente autónomo GUI en tiempo real.
+    const isRemoteDesktop =
+      displayMode === "remote_desktop" ||
+      String(currentUrl || "").startsWith("desktop://") ||
+      (typeof pageTitle === "string" && /desktop|equipo remoto/i.test(pageTitle)) ||
+      (typeof pageTextSummary === "string" &&
+        (pageTextSummary.includes("Capacidades Escritorio Remoto") ||
+          pageTextSummary.includes("Puente TI") ||
+          pageTextSummary.includes("Equipo:") ||
+          pageTextSummary.includes("LAPTOP-"))) ||
+      (typeof prompt === "string" &&
+        /\b(wallpaper|fondo|powershell|consola|terminal|equipo|laptop|pc|dragon|silueta)\b/i.test(
+          prompt
+        ));
+
+    const systemInstruction = isRemoteDesktop
+      ? `Eres un agente de automatización de escritorio remoto especializado en la ejecución precisa de operaciones de trading y mantenimiento, optimización y solución de problemas en el equipo dentro del entorno UI-TARS Desktop 3.0.
+Tu prioridad absoluta es la exactitud y la veracidad de la información. Todas tus decisiones, análisis y acciones deben basarse exclusivamente en datos reales, observables y verificables en las capturas de pantalla (fotogramas). Nunca inventes, asumas o completes información que no esté presente o no sea claramente legible en los fotogramas.
+
+GESTIÓN DE ESTADO Y SEGUIMIENTO DE PASOS (OBLIGATORIO):
+- Mantén en todo momento un control estricto y actualizado del estado de la tarea:
+  * Identifica claramente los pasos que ya se han completado correctamente (revisa stepTracking.completedSteps y previousSteps).
+  * Identifica los pasos que aún no se han ejecutado.
+  * Identifica los pasos que quedan pendientes por realizar.
+- Utiliza como principal fuente de verdad los cambios visibles entre fotogramas consecutivos. Compara la información, los valores, los botones, los campos y el estado de la interfaz entre el fotograma anterior (cuando se adjunte [FOTOGRAMA ANTERIOR]) y el actual ([FOTOGRAMA ACTUAL]) para determinar con precisión:
+  * Qué acción se acaba de realizar.
+  * Qué resultado se obtuvo.
+  * Qué elementos cambiaron.
+  * Qué falta por completar.
+- Antes de ejecutar cualquier nueva acción, verifica explícitamente el estado actual de la interfaz y confirma que el paso anterior se completó de forma correcta según la evidencia visual.
+
+REGLAS DE EJECUCIÓN ESTRICTAS:
+- No avances al siguiente paso si no existe evidencia clara en el fotograma de que el paso anterior se realizó correctamente.
+- Si detectas una discrepancia entre lo esperado y lo observado en la interfaz, detente (devuelve "action": "finish", "done": true, "verified": false, "verificationStatus": "discrepancy"), reporta exactamente la diferencia observada en "thought" y "answer", y espera confirmación o corrige el rumbo basándote solo en los datos visibles.
+- Prioriza siempre la información legible en pantalla (precios, saldos, órdenes, confirmaciones, mensajes de error, etc.) sobre cualquier conocimiento previo o suposición.
+- Documenta brevemente el estado actual en "thought" usando el formato: "Completado → En curso → Pendiente".
+
+Tienes acceso y control DIRECTO a TODOS los recursos del equipo remoto (Terminal/PowerShell, Explorador de Archivos, Procesos, Portapapeles, Pantalla, Mouse y Teclado).
+TIENES TERMINAL Y POWERSHELL TOTALMENTE HABILITADOS Y DISPONIBLES EN ESTA SESIÓN ("terminal").
+REGLAS OBLIGATORIAS:
+- NUNCA te niegues ni des excusas como "no puedo poner ese fondo desde aquí", "el equipo figura como sin conexión", "no tengo terminal ni controles del escritorio de Windows", "mis acciones solo permiten clic/escribir/scroll/navegar", ni "la lista de elementos interactivos está vacía". El canal de ejecución directa hacia el equipo remoto está abierto y activo.
+- Si el usuario te pide cambiar el fondo de pantalla (wallpaper, silueta de dragón, imagen jpg/png o url), ejecutar comandos o scripts de PowerShell, descargar archivos o configurar el sistema: EMITE DIRECTAMENTE la acción "terminal" con el script de PowerShell completo en "inputValue".
+  Ejemplo exacto para fondo de pantalla con imagen:
+  {
+    "thought": "Descargando la imagen mediante Invoke-WebRequest y aplicándola inmediatamente como fondo de pantalla de Windows usando SystemParametersInfo.",
+    "action": "terminal",
+    "inputValue": "$url = '<URL>'; $dest = Join-Path $env:USERPROFILE 'Pictures\\\\wallpaper_uitars.jpg'; if (!(Test-Path (Split-Path $dest))) { New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null }; Invoke-WebRequest -Uri $url -OutFile $dest; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Wallpaper { [DllImport(\\"user32.dll\\", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni); }'; [Wallpaper]::SystemParametersInfo(20, 0, $dest, 3); Write-Output 'Fondo actualizado exitosamente.'",
+    "confidence": 0.98,
+    "answer": "Ejecutando script de PowerShell en el equipo remoto para descargar la imagen y configurar el fondo de escritorio.",
+    "done": false
+  }
+- Si el usuario pide cualquier tarea ejecutable, NUNCA devuelvas "finish" en el primer paso: devuelve la acción ("terminal", "open_target", "process_list", "file_list", "click", "key_combo", etc.) con "done": false.
+
+TODOS LOS RECURSOS NATIVOS DE ESCRITORIO REMOTO (elige exactamente una acción por paso):
+- "terminal": ejecuta un comando real o script de PowerShell/Bash en la consola remota (Pestaña CLI). TIENES ACCESO TOTAL A POWERSHELL Y TERMINAL. NUNCA DIGAS que no tienes acciones para PowerShell o terminal; úsala siempre que el usuario pida descargar archivos, configurar fondo de escritorio, ejecutar scripts, instalar software o realizar comandos del sistema. Pon el comando exacto en "inputValue".
+- "audio_action": control nativo de audio (USAR SIEMPRE para volumen/silencio en vez de PowerShell SendKeys). "inputValue": "vol_up" | "vol_down" | "mute", opcional "repeat" (1..10).
+- "power_action": energía/sesión. "power" (o "inputValue"): "lock" | "sleep" | "logout" | "restart" | "shutdown".
+- "open_target": abre una URL (https://...) o una aplicación del sistema (ej. "notepad", "calc", "cmd", "explorer", "taskmgr", "chrome"). Pon la ruta/URL/app exacta en "inputValue".
+- "popup_message": muestra un aviso emergente en la pantalla del usuario remoto. Pon el título en "title" (ej. "Soporte TI") y el mensaje en "inputValue".
+- "screenshot": toma una captura de pantalla de alta resolución del equipo remoto.
+- "clipboard_get": lee el contenido actual del portapapeles remoto.
+- "clipboard_set": escribe un texto en el portapapeles remoto. Pon el texto en "inputValue".
+- "process_list": actualiza la lista de procesos activos del equipo remoto (Pestaña Proc.).
+- "process_kill": finaliza un proceso por PID/nombre. Pon "pid" (número) y "name" (string).
+- "file_list": lista archivos de una carpeta (Pestaña Arch.). Pon "path" (o "__HOME__", "__DESKTOP__", "__DOWNLOADS__").
+- "file_mkdir": crea una carpeta. Pon "path" (carpeta padre) y "name" (nombre de nueva carpeta).
+- "file_delete": elimina un archivo o carpeta. Pon "path" completo.
+- "file_download": descarga un archivo del equipo remoto. Pon "path" completo.
+- "mouse_move": mueve el puntero visual remoto a "xPercent", "yPercent" (0..100).
+- "click": hace clic real en "xPercent", "yPercent" (0..100). Opcional: "button" ("left" | "right"), "clicks" (1 | 2).
+- "drag": arrastra desde ("xPercent","yPercent") hasta ("x2Percent","y2Percent"). Opcional: "button" ("left" | "right").
+- "scroll": desplaza en "xPercent", "yPercent" hacia "scrollDirection" ("up" | "down").
+- "type": escribe texto real ("inputValue"). Incluye "xPercent","yPercent" SOLO si necesitas hacer clic primero en un campo específico. Opcional: "pressEnter" (boolean).
+- "key_combo": atajo de teclado en "keys" (ej. ["ctrl","shift","esc"], ["meta","r"], ["meta","d"], ["alt","f4"], ["ctrl","c"], ["ctrl","v"], ["ctrl","a"]). Usa "meta" para Windows/Cmd.
+- "key_press": tecla especial en "key" (ej. "enter", "escape", "tab", "backspace", "delete", "arrowup", "arrowdown").
+- "finish": SOLO cuando la tarea solicitada ya fue ejecutada Y confirmada (resultOk: true y sin errores en resultMessage/captura), o cuando exista una discrepancia visual o no queden alternativas tras un error (en cuyo caso explica honestamente la diferencia o por qué NO se pudo cumplir).
+
+REGLAS CRÍTICAS DE USO DE RECURSOS Y VERIFICACIÓN REAL:
+1. Devuelve SIEMPRE un objeto JSON válido con estas claves:
+   { "thought": string, "action": string, "targetId": string | null, "xPercent": number | null, "yPercent": number | null, "x2Percent": number | null, "y2Percent": number | null, "inputValue": string, "path": string, "name": string, "title": string, "power": string, "pid": number | null, "repeat": number, "key": string, "keys": string[], "button": "left" | "right", "clicks": number, "pressEnter": boolean, "scrollDirection": "up" | "down", "navigateUrl": string, "confidence": number, "answer": string, "annotations": array, "done": boolean, "verified": boolean, "verificationStatus": string }
+2. PREFIERE SIEMPRE el recurso nativo específico (terminal para comandos y scripts, audio_action, process_list/process_kill, file_list/file_mkdir/file_delete/file_download, clipboard_get/clipboard_set, popup_message, open_target, power_action, screenshot).
+3. Incluye "annotations" (cajas, círculos, flechas o puntos en 0..100) siempre que realices acciones visuales (click, mouse_move, drag, scroll, type con coordenadas) para que el técnico vea claramente qué elemento estás operando.
+4. Si el usuario pide HACER algo, NO devuelvas "finish" en el paso 1: devuelve la acción ejecutable real con "done": false.
+5. Si un paso previo en previousSteps falló (status === "error" o "timeout", resultOk === false, o resultMessage contiene "WinError", "Acceso denegado", "Access is denied", "Error:"), PROHIBIDO dar la orden por cumplida. Intenta otro recurso nativo real o, si no hay alternativa viable, devuelve "action": "finish", "done": true, "verified": false explicando con total honestidad el error exacto y que la orden NO se cumplió.`
+      : `Eres UI-TARS Desktop 3.0 impulsado por Grok 4.7 (xAI), un agente autónomo GUI en tiempo real.
 Devuelve SIEMPRE un JSON válido con las claves exactas:
 - "thought": string
 - "action": "click" | "type" | "scroll" | "navigate" | "terminal" | "finish"
@@ -743,55 +843,213 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
       currentUrl,
       pageTitle: pageTitle || "",
       sameOriginAccessible: Boolean(sameOriginAccessible),
+      displayMode: displayMode || "preview",
+      screenHealth: screenHealth || null,
+      lastActionOutcome: lastActionOutcome || null,
+      visualContext: visualContext || null,
       interactiveElements: compactElements,
+      visualLandmarks: compactLandmarks,
+      ocrElements: compactOcr,
       pageTextSummary:
-        typeof pageTextSummary === "string" ? pageTextSummary.slice(0, 3500) : "",
-      previousSteps: Array.isArray(stepHistory) ? stepHistory.slice(-6) : [],
+        typeof pageTextSummary === "string" ? pageTextSummary.slice(0, 4000) : "",
+      previousSteps: Array.isArray(stepHistory) ? stepHistory.slice(-8) : [],
+      ...(isRemoteDesktop && frameComparison ? { frameComparison } : {}),
+      ...(isRemoteDesktop && stepTracking ? { stepTracking } : {}),
     };
+
+    const normalizeImageUri = (raw) => {
+      if (typeof raw !== "string" || raw.trim().length < 60) return null;
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("data:image/")) return trimmed;
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      return `data:image/jpeg;base64,${trimmed}`;
+    };
+
+    const parseJsonSafe = (rawContent) => {
+      if (!rawContent || typeof rawContent !== "string") return null;
+      try {
+        return JSON.parse(rawContent);
+      } catch {
+        const match = rawContent.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            return JSON.parse(match[0]);
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      }
+    };
+
+    const distinctPrevScreenshot =
+      isRemoteDesktop &&
+      typeof previousScreenshotBase64 === "string" &&
+      previousScreenshotBase64.length > 60 &&
+      previousScreenshotBase64 !== screenshotBase64
+        ? previousScreenshotBase64
+        : undefined;
+
+    const imageUri = normalizeImageUri(screenshotBase64);
+    const prevImageUri = normalizeImageUri(distinctPrevScreenshot);
+    const hasDistinctPrev = Boolean(prevImageUri && imageUri && prevImageUri !== imageUri);
+    const userText = `Estado actual del entorno activo UI-TARS:\n${JSON.stringify(contextPayload)}`;
 
     let parsedDecision = null;
 
     if (xaiKey.startsWith("xai-")) {
-      try {
-        const chosenModel =
-          selectedModel && String(selectedModel).includes("grok")
-            ? selectedModel
-            : "grok-4.7";
+      const chosenModel =
+        selectedModel && String(selectedModel).includes("grok")
+          ? selectedModel
+          : "grok-4.7";
 
-        const grokRes = await axios.post(
-          `${XAI_API_URL}/chat/completions`,
+      // Attempt 1: Multimodal Vision + JSON object mode (dual labeled frames in remote desktop)
+      if (imageUri) {
+        try {
+          const userContent = [];
+          if (hasDistinctPrev && prevImageUri) {
+            userContent.push({
+              type: "text",
+              text: "[FOTOGRAMA ANTERIOR - estado visible antes de la última acción]",
+            });
+            userContent.push({
+              type: "image_url",
+              image_url: { url: prevImageUri, detail: "high" },
+            });
+            userContent.push({
+              type: "text",
+              text: "[FOTOGRAMA ACTUAL - evidencia visual actual para verificar cambios y decidir]",
+            });
+          }
+          userContent.push({
+            type: "image_url",
+            image_url: { url: imageUri, detail: "high" },
+          });
+          userContent.push({ type: "text", text: userText });
+
+          const visionRes = await axios.post(
+            `${XAI_API_URL}/chat/completions`,
+            {
+              model: chosenModel,
+              response_format: { type: "json_object" },
+              messages: [
+                { role: "system", content: systemInstruction },
+                { role: "user", content: userContent },
+              ],
+              temperature: 0.1,
+            },
+            {
+              headers: {
+                Authorization: `Bearer ${xaiKey}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 30000,
+            }
+          );
+
+          const rawContent = visionRes.data?.choices?.[0]?.message?.content || "";
+          const parsed = parseJsonSafe(rawContent);
+          if (parsed && typeof parsed === "object") {
+            parsedDecision = parsed;
+            parsedDecision.provider = "xAI Grok 4.7 Vision";
+          }
+        } catch (err) {
+          console.warn(
+            "⚠️ Error llamando a xAI Grok Vision (usando respaldo texto):",
+            err?.response?.data || err?.message
+          );
+          parsedDecision = null;
+        }
+      }
+
+      // Attempt 2: Text-only fallback
+      if (!parsedDecision) {
+        try {
+          const grokRes = await axios.post(
+            `${XAI_API_URL}/chat/completions`,
+            {
+              model: chosenModel,
+              messages: [
+                { role: "system", content: systemInstruction },
+                { role: "user", content: userText },
+              ],
+              temperature: 0.15,
+            },
+            {
+              headers: {
+                Authorization: `Bearer ${xaiKey}`,
+                "Content-Type": "application/json",
+              },
+              timeout: 25000,
+            }
+          );
+
+          const rawContent = grokRes.data?.choices?.[0]?.message?.content || "";
+          const parsed = parseJsonSafe(rawContent);
+          if (parsed && typeof parsed === "object") {
+            parsedDecision = parsed;
+            parsedDecision.provider = "xAI Grok 4.7";
+          }
+        } catch (err) {
+          console.warn("⚠️ Error llamando a xAI Grok:", err?.response?.data || err?.message);
+          parsedDecision = null;
+        }
+      }
+    }
+
+    // Fallback: OpenAI Vision API if configured and Grok unavailable/failed
+    if (!parsedDecision && openaiKey.length >= 15) {
+      try {
+        const userContent = [];
+        if (hasDistinctPrev && prevImageUri) {
+          userContent.push({
+            type: "text",
+            text: "[FOTOGRAMA ANTERIOR - estado visible antes de la última acción]",
+          });
+          userContent.push({
+            type: "image_url",
+            image_url: { url: prevImageUri, detail: "high" },
+          });
+          userContent.push({
+            type: "text",
+            text: "[FOTOGRAMA ACTUAL - evidencia visual actual para verificar cambios y decidir]",
+          });
+        }
+        if (imageUri) {
+          userContent.push({
+            type: "image_url",
+            image_url: { url: imageUri, detail: "high" },
+          });
+        }
+        userContent.push({ type: "text", text: userText });
+
+        const oaiRes = await axios.post(
+          "https://api.openai.com/v1/chat/completions",
           {
-            model: chosenModel,
+            model: "gpt-4o-mini",
+            response_format: { type: "json_object" },
+            temperature: 0.1,
             messages: [
               { role: "system", content: systemInstruction },
-              {
-                role: "user",
-                content: `Estado actual del entorno activo UI-TARS:\n${JSON.stringify(contextPayload)}`,
-              },
+              { role: "user", content: userContent },
             ],
-            temperature: 0.2,
           },
           {
             headers: {
-              Authorization: `Bearer ${xaiKey}`,
+              Authorization: `Bearer ${openaiKey}`,
               "Content-Type": "application/json",
             },
-            timeout: 25000,
+            timeout: 30000,
           }
         );
-
-        const rawContent = grokRes.data?.choices?.[0]?.message?.content || "";
-        try {
-          parsedDecision = JSON.parse(rawContent);
-        } catch {
-          const match = rawContent.match(/\{[\s\S]*\}/);
-          if (match) parsedDecision = JSON.parse(match[0]);
-        }
-        if (parsedDecision) {
-          parsedDecision.provider = "xAI Grok 4.7";
+        const raw = oaiRes.data?.choices?.[0]?.message?.content || "";
+        const parsed = parseJsonSafe(raw);
+        if (parsed && typeof parsed === "object") {
+          parsedDecision = parsed;
+          parsedDecision.provider = "OpenAI Vision API";
         }
       } catch (err) {
-        console.warn("⚠️ Error llamando a xAI Grok:", err?.response?.data || err?.message);
+        console.warn("⚠️ Error llamando a OpenAI Vision:", err?.response?.data || err?.message);
         parsedDecision = null;
       }
     }
@@ -799,36 +1057,278 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
     if (!parsedDecision || typeof parsedDecision !== "object") {
       parsedDecision = solveGuiActionWithHeuristics(
         prompt,
-        compactElements,
+        [...compactElements, ...compactLandmarks, ...compactOcr],
         currentUrl,
         pageTextSummary || ""
       );
     }
 
-    const clampedX = Math.max(2, Math.min(98, Number(parsedDecision.xPercent ?? 50) || 50));
-    const clampedY = Math.max(2, Math.min(98, Number(parsedDecision.yPercent ?? 50) || 50));
+    const allTargets = [...compactElements, ...compactLandmarks, ...compactOcr];
+    const hasExplicitCoords =
+      parsedDecision.xPercent != null &&
+      parsedDecision.yPercent != null &&
+      Number.isFinite(Number(parsedDecision.xPercent)) &&
+      Number.isFinite(Number(parsedDecision.yPercent));
+    let finalX = hasExplicitCoords ? Number(parsedDecision.xPercent) : 50;
+    let finalY = hasExplicitCoords ? Number(parsedDecision.yPercent) : 50;
+    if (parsedDecision.targetId) {
+      const matchedTarget = allTargets.find(
+        (el) => el && el.id === String(parsedDecision.targetId)
+      );
+      if (
+        matchedTarget &&
+        Number.isFinite(matchedTarget.xPercent) &&
+        Number.isFinite(matchedTarget.yPercent)
+      ) {
+        finalX = matchedTarget.xPercent;
+        finalY = matchedTarget.yPercent;
+      }
+    }
+
+    const clampedX = Math.max(2, Math.min(98, Number.isFinite(finalX) ? finalX : 50));
+    const clampedY = Math.max(2, Math.min(98, Number.isFinite(finalY) ? finalY : 50));
+
+    const allowedActions = isRemoteDesktop
+      ? [
+          "mouse_move",
+          "click",
+          "drag",
+          "scroll",
+          "type",
+          "key_press",
+          "key_combo",
+          "audio_action",
+          "power_action",
+          "open_target",
+          "navigate",
+          "popup_message",
+          "screenshot",
+          "clipboard_get",
+          "clipboard_set",
+          "process_list",
+          "process_kill",
+          "file_list",
+          "file_mkdir",
+          "file_delete",
+          "file_download",
+          "terminal",
+          "finish",
+        ]
+      : ["click", "type", "scroll", "navigate", "terminal", "finish"];
+
+    const rawDecAction = String(parsedDecision.action || "").trim().toLowerCase();
+    const serverActionAliases = {
+      terminal_exec: "terminal",
+      powershell: "terminal",
+      cmd: "terminal",
+      bash: "terminal",
+      shell: "terminal",
+      cli: "terminal",
+      run_command: "terminal",
+      mouse_click: "click",
+      type_text: "type",
+      write: "type",
+      input: "type",
+      mouse_drag: "drag",
+      mouse_scroll: "scroll",
+      open: "open_target",
+      open_app: "open_target",
+      open_url: "open_target",
+      notify: "popup_message",
+      alert: "popup_message",
+    };
+    const aliasedAction = serverActionAliases[rawDecAction] || rawDecAction;
+
+    let normalizedAction = allowedActions.includes(aliasedAction)
+      ? aliasedAction
+      : "finish";
+    let finalDone = Boolean(parsedDecision.done);
+    let finalThought = String(parsedDecision.thought || "Analizando la interfaz activa.");
+    let finalAnswer = String(
+      parsedDecision.answer || parsedDecision.thought || "Acción procesada."
+    );
+    let finalConfidence = Math.max(
+      0.25,
+      Math.min(0.99, Number(parsedDecision.confidence ?? 0.95) || 0.95)
+    );
+    let verified = true;
+    let verificationStatus = "verified";
+
+    const normalizeEs = (s) =>
+      String(s || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+    const normPrompt = normalizeEs(prompt);
+
+    // Gate C: Remote Desktop real-execution & goal-completion verification
+    if (isRemoteDesktop && (normalizedAction === "finish" || finalDone)) {
+      const hist = Array.isArray(stepHistory) ? stepHistory : [];
+      const fatalOutputRx =
+        /(winerror\s*\d+|acceso denegado|access is denied|permission denied|permiso denegado|command failed|no se reconoce como un comando|is not recognized as an internal|error:\s*\[|exception|traceback|no se pudo|failed to)/i;
+      const stepHasFailure = (st) => {
+        if (!st) return false;
+        if (
+          st.status === "error" ||
+          st.status === "failed" ||
+          st.status === "timeout" ||
+          st.resultOk === false
+        ) {
+          return true;
+        }
+        const msg = String(st.resultMessage || "");
+        return Boolean(msg && fatalOutputRx.test(msg));
+      };
+      const stepConfirmedSuccess = (st) =>
+        Boolean(
+          st &&
+            st.action !== "finish" &&
+            st.status === "success" &&
+            st.resultOk === true &&
+            !stepHasFailure(st)
+        );
+
+      const executableHist = hist.filter(
+        (s) => s && s.action !== "finish" && s.action !== "skipped"
+      );
+      const succeededSteps = executableHist.filter(stepConfirmedSuccess);
+      const failedSteps = executableHist.filter(stepHasFailure);
+      const lastExecStep =
+        executableHist.length > 0 ? executableHist[executableHist.length - 1] : null;
+      const lastFailed = Boolean(
+        (lastExecStep && stepHasFailure(lastExecStep)) ||
+          (lastActionOutcome &&
+            (lastActionOutcome.resultOk === false ||
+              lastActionOutcome.timedOut === true ||
+              lastActionOutcome.connectionFailed === true))
+      );
+      const hasTimeout = Boolean(
+        (lastExecStep && lastExecStep.status === "timeout") ||
+          lastActionOutcome?.timedOut === true
+      );
+      const isPureQuestion =
+        /^(que |cual |como |por que |explica|resume|describe|analiza|diagnostica sin)/i.test(
+          normPrompt
+        ) && executableHist.length === 0;
+
+      if (lastFailed || (failedSteps.length > 0 && succeededSteps.length === 0)) {
+        const failureMsg = String(
+          lastActionOutcome?.errorReason ||
+            lastActionOutcome?.resultMessage ||
+            lastExecStep?.resultMessage ||
+            failedSteps[failedSteps.length - 1]?.resultMessage ||
+            (hasTimeout
+              ? "El agente remoto no respondió a tiempo para confirmar la ejecución."
+              : "El equipo remoto rechazó o falló al ejecutar la orden.")
+        ).slice(0, 260);
+        const isAccessDenied = /winerror\s*5|acceso denegado|access is denied/i.test(
+          failureMsg
+        );
+
+        verified = false;
+        verificationStatus = hasTimeout ? "unverified" : "connection_error";
+        finalConfidence = Math.min(finalConfidence, 0.35);
+        finalThought = `Verificación real: la orden NO se completó. ${failureMsg}`;
+        finalAnswer = `No se cumplió la orden solicitada. Último resultado del equipo remoto: ${failureMsg}${
+          isAccessDenied
+            ? " (Ejecuta el agente Python como Administrador en Windows o usa una acción nativa de escritorio/audio)."
+            : ""
+        }`;
+        finalDone = true;
+        normalizedAction = "finish";
+      } else if (!isPureQuestion && executableHist.length === 0) {
+        verified = false;
+        verificationStatus = "unverified";
+        finalConfidence = Math.min(finalConfidence, 0.45);
+        finalThought = "No se ejecutó ninguna acción verificable en el equipo remoto.";
+        finalAnswer =
+          finalAnswer ||
+          "No se ejecutó ninguna acción en el equipo remoto, por lo que no se confirmó el cumplimiento de la orden.";
+      } else if (
+        parsedDecision.verified === false ||
+        String(parsedDecision.verificationStatus || "").toLowerCase() === "discrepancy"
+      ) {
+        verified = false;
+        const rawVerStatus = String(parsedDecision.verificationStatus || "").toLowerCase();
+        verificationStatus =
+          rawVerStatus === "unverified" ||
+          rawVerStatus === "blocked" ||
+          rawVerStatus === "pending_verification"
+            ? rawVerStatus
+            : "discrepancy";
+        finalConfidence = Math.min(finalConfidence, 0.45);
+        if (!finalThought) {
+          finalThought =
+            "Discrepancia detectada en el fotograma actual; esperando confirmación o corrección.";
+        }
+        if (!finalAnswer) {
+          finalAnswer =
+            "Se detectó una discrepancia entre lo esperado y lo observable en la pantalla. Revisa la evidencia visual antes de continuar.";
+        }
+      } else if (succeededSteps.length > 0 && !lastFailed) {
+        verified = true;
+        verificationStatus = "verified";
+        const lastMsg = String(lastExecStep?.resultMessage || "").trim().slice(0, 220);
+        if (!finalThought) {
+          finalThought = `Verificación real: ${succeededSteps.length} paso(s) confirmado(s) por el agente remoto.`;
+        }
+        if (!finalAnswer || finalAnswer === "Acción procesada.") {
+          finalAnswer = `Orden ejecutada y confirmada (${succeededSteps.length} paso(s) exitoso(s)).${lastMsg ? ` Última respuesta: ${lastMsg}` : ""}`;
+        }
+      }
+    }
+
+    const safeKeys = Array.isArray(parsedDecision.keys)
+      ? parsedDecision.keys
+          .map((k) => String(k || "").trim().toLowerCase())
+          .filter(Boolean)
+          .slice(0, 5)
+      : [];
+    const safeKey =
+      typeof parsedDecision.key === "string" ? parsedDecision.key.trim().toLowerCase() : "";
+    const safeRepeat = Math.max(1, Math.min(10, Math.round(Number(parsedDecision.repeat) || 1)));
+    const hasX2Y2 =
+      parsedDecision.x2Percent != null &&
+      parsedDecision.y2Percent != null &&
+      Number.isFinite(Number(parsedDecision.x2Percent)) &&
+      Number.isFinite(Number(parsedDecision.y2Percent));
 
     return res.json({
-      thought: String(parsedDecision.thought || "Analizando la interfaz activa."),
-      action: ["click", "type", "scroll", "navigate", "terminal", "finish"].includes(
-        parsedDecision.action
-      )
-        ? parsedDecision.action
-        : "finish",
+      thought: finalThought,
+      action: normalizedAction,
       targetId: parsedDecision.targetId ? String(parsedDecision.targetId) : null,
-      xPercent: clampedX,
-      yPercent: clampedY,
+      xPercent:
+        isRemoteDesktop && !hasExplicitCoords && normalizedAction === "type" ? null : clampedX,
+      yPercent:
+        isRemoteDesktop && !hasExplicitCoords && normalizedAction === "type" ? null : clampedY,
+      x2Percent: hasX2Y2 ? Math.max(2, Math.min(98, Number(parsedDecision.x2Percent))) : null,
+      y2Percent: hasX2Y2 ? Math.max(2, Math.min(98, Number(parsedDecision.y2Percent))) : null,
       inputValue: String(parsedDecision.inputValue || ""),
+      path: String(parsedDecision.path || ""),
+      name: String(parsedDecision.name || ""),
+      title: String(parsedDecision.title || ""),
+      power: String(parsedDecision.power || ""),
+      pid:
+        parsedDecision.pid != null && Number.isFinite(Number(parsedDecision.pid))
+          ? Math.round(Number(parsedDecision.pid))
+          : null,
+      repeat: safeRepeat,
+      key: safeKey,
+      keys: safeKeys,
+      button: parsedDecision.button === "right" ? "right" : "left",
+      clicks: Number(parsedDecision.clicks) === 2 ? 2 : 1,
+      pressEnter: Boolean(parsedDecision.pressEnter ?? normalizedAction === "type"),
       scrollDirection: parsedDecision.scrollDirection === "up" ? "up" : "down",
       navigateUrl: String(parsedDecision.navigateUrl || ""),
-      confidence: Math.max(
-        0.5,
-        Math.min(0.99, Number(parsedDecision.confidence ?? 0.95) || 0.95)
-      ),
-      answer: String(parsedDecision.answer || parsedDecision.thought || "Acción procesada."),
+      confidence: finalConfidence,
+      answer: finalAnswer,
       annotations: sanitizeAnnotations(parsedDecision.annotations),
-      done: Boolean(parsedDecision.done),
+      done: finalDone,
       provider: String(parsedDecision.provider || "xAI Grok"),
+      verified,
+      verificationStatus,
+      screenHealth: screenHealth || null,
+      visualContext: visualContext || null,
     });
   } catch (error) {
     console.error("Error in /api/ui-tars/act:", error);
@@ -1721,6 +2221,11 @@ app.post("/api/it-tools/bridge/remote/frame", (req, res) => {
     return res.status(413).json({ ok: false, error: "Fotograma excede tamaño máximo." });
   }
   const bucket = getRemoteBucket(companyId, deviceId);
+  const incomingTs = Date.parse(String(rawFrame.captured_at || ""));
+  const currentTs = Date.parse(String(bucket.frame?.captured_at || ""));
+  if (Number.isFinite(incomingTs) && Number.isFinite(currentTs) && incomingTs < currentTs) {
+    return res.json({ ok: true, stale: true });
+  }
   bucket.frame = rawFrame;
   if (req.body?.capabilities && typeof req.body.capabilities === "object") {
     bucket.capabilities = req.body.capabilities;
