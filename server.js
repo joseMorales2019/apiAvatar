@@ -797,11 +797,18 @@ MENÚS CONTEXTUALES Y GUARDAR IMÁGENES EN GOOGLE CHROME (INTERFAZ GRÁFICA):
   3. En el siguiente fotograma, al observar el menú contextual abierto, haz clic izquierdo ("action": "click", "button": "left", "done": false) sobre la opción "Guardar imagen como..." (o "Save image as...").
   4. Si en el fotograma posterior aparece la ventana de Windows "Guardar como" / "Save As", confírmala haciendo clic izquierdo en "Guardar" o enviando "action": "key_press", "key": "enter", "done": false, y verifica el resultado en el siguiente fotograma antes de devolver "finish".
 
+CONTROL DE PESTAÑAS DEL NAVEGADOR (EVITAR PESTAÑAS NUEVAS INNECESARIAS):
+- NUNCA uses "open_target" (ni con una URL ni con "chrome"/"msedge"/"firefox") ni el atajo ["ctrl","t"] para volver a abrir una página o sitio web que ya esté abierto en una pestaña visible del navegador, ni para actualizar/refrescar datos o volver a cargar la vista.
+- Cuando necesites actualizar o recargar la página actual, recarga SIEMPRE la pestaña existente usando "action": "key_press", "key": "f5" (o "action": "key_combo", "keys": ["ctrl","r"] / ["ctrl","shift","r"] para recarga forzada), o haz clic izquierdo en el botón de recargar (↻) visible en la barra del navegador.
+- Si la página que necesitas ya está abierta en otra pestaña visible del navegador, haz clic izquierdo sobre esa pestaña existente en lugar de abrir una nueva.
+- Si necesitas ir a otra URL dentro de un navegador ya abierto y visible, prefiere reutilizar la pestaña actual ("action": "key_combo", "keys": ["ctrl","l"] y luego escribir la URL con "pressEnter": true) en vez de abrir pestañas nuevas innecesarias.
+- Usa "open_target" para URLs o navegadores ÚNICAMENTE cuando el navegador esté cerrado, cuando no exista ninguna pestaña del sitio, o cuando el usuario pida explícitamente abrir una pestaña o ventana nueva.
+
 TODOS LOS RECURSOS NATIVOS DE ESCRITORIO REMOTO (elige exactamente una acción por paso):
 - "terminal": ejecuta un comando real o script de PowerShell/Bash en la consola remota (Pestaña CLI). TIENES ACCESO TOTAL A POWERSHELL Y TERMINAL. NUNCA DIGAS que no tienes acciones para PowerShell o terminal; úsala siempre que el usuario pida descargar archivos, configurar fondo de escritorio, ejecutar scripts, instalar software o realizar comandos del sistema. Pon el comando exacto en "inputValue".
 - "audio_action": control nativo de audio (USAR SIEMPRE para volumen/silencio en vez de PowerShell SendKeys). "inputValue": "vol_up" | "vol_down" | "mute", opcional "repeat" (1..10).
 - "power_action": energía/sesión. "power" (o "inputValue"): "lock" | "sleep" | "logout" | "restart" | "shutdown".
-- "open_target": abre una URL (https://...) o una aplicación del sistema (ej. "notepad", "calc", "cmd", "explorer", "taskmgr", "chrome"). Pon la ruta/URL/app exacta en "inputValue".
+- "open_target": abre una URL (https://...) o una aplicación del sistema (ej. "notepad", "calc", "cmd", "explorer", "taskmgr", "chrome"). Pon la ruta/URL/app exacta en "inputValue". NO la uses para recargar ni duplicar una pestaña ya abierta; usa "f5", ["ctrl","r"] o ["ctrl","l"].
 - "popup_message": muestra un aviso emergente en la pantalla del usuario remoto. Pon el título en "title" (ej. "Soporte TI") y el mensaje en "inputValue".
 - "screenshot": toma una captura de pantalla de alta resolución del equipo remoto.
 - "clipboard_get": lee el contenido actual del portapapeles remoto.
@@ -817,8 +824,8 @@ TODOS LOS RECURSOS NATIVOS DE ESCRITORIO REMOTO (elige exactamente una acción p
 - "drag": arrastra desde ("xPercent","yPercent") hasta ("x2Percent","y2Percent"). Opcional: "button" ("left" | "right").
 - "scroll": desplaza en "xPercent", "yPercent" hacia "scrollDirection" ("up" | "down").
 - "type": escribe texto real ("inputValue"). Incluye "xPercent","yPercent" SOLO si necesitas hacer clic primero en un campo específico. Opcional: "pressEnter" (boolean).
-- "key_combo": atajo de teclado en "keys" (ej. ["ctrl","shift","esc"], ["meta","r"], ["meta","d"], ["alt","f4"], ["ctrl","c"], ["ctrl","v"], ["ctrl","a"]). Usa "meta" para Windows/Cmd.
-- "key_press": tecla especial en "key" (ej. "enter", "escape", "tab", "backspace", "delete", "arrowup", "arrowdown").
+- "key_combo": atajo de teclado en "keys" (ej. ["ctrl","r"], ["ctrl","shift","r"], ["ctrl","l"], ["ctrl","shift","esc"], ["meta","r"], ["meta","d"], ["alt","f4"], ["ctrl","c"], ["ctrl","v"], ["ctrl","a"]). Usa "meta" para Windows/Cmd.
+- "key_press": tecla especial en "key" (ej. "f5", "enter", "escape", "tab", "backspace", "delete", "arrowup", "arrowdown").
 - "finish": SOLO cuando la tarea solicitada ya fue ejecutada Y confirmada (resultOk: true y sin errores en resultMessage/captura), o cuando exista una discrepancia visual o no queden alternativas tras un error (en cuyo caso explica honestamente la diferencia o por qué NO se pudo cumplir).
 
 REGLAS CRÍTICAS DE USO DE RECURSOS Y VERIFICACIÓN REAL:
@@ -1178,6 +1185,102 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
         .replace(/[\u0300-\u036f]/g, "");
     const normPrompt = normalizeEs(prompt);
 
+    // Prevent opening unnecessary duplicate browser tabs when reloading or reusing an already-opened URL
+    if (isRemoteDesktop) {
+      const userWantsNewTab =
+        /\b(nueva pesta|new tab|otra pesta|nueva ventana|new window|otra ventana)\b/.test(
+          normPrompt
+        );
+      const userWantsReload =
+        /\b(recarga|recargar|refresca|refrescar|actualiza(?:r)? la (?:pagina|pestana|web|vista)|reload|refresh|f5)\b/.test(
+          normPrompt
+        );
+      const userWantsHardReload = /\b(forzad|cache|hard reload|sin cache)\b/.test(normPrompt);
+      const normalizeUrlKey = (u) => {
+        try {
+          const parsed = new URL(String(u).trim());
+          return `${parsed.origin.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`;
+        } catch {
+          return String(u || "")
+            .trim()
+            .toLowerCase()
+            .replace(/\/+$/, "");
+        }
+      };
+      const candidateTarget = String(
+        parsedDecision.inputValue || parsedDecision.navigateUrl || ""
+      ).trim();
+      const isHttpTarget = /^https?:\/\//i.test(candidateTarget);
+      const isBrowserApp = /^(chrome|google-chrome|msedge|microsoft-edge|firefox|brave)$/i.test(
+        candidateTarget
+      );
+      const targetUrlKey = isHttpTarget ? normalizeUrlKey(candidateTarget) : "";
+      const priorUrlOpened =
+        isHttpTarget &&
+        Array.isArray(stepHistory) &&
+        stepHistory.some((st) => {
+          if (!st || (st.action !== "open_target" && st.action !== "navigate")) return false;
+          if (
+            st.status === "error" ||
+            st.status === "failed" ||
+            st.status === "timeout" ||
+            st.resultOk === false
+          ) {
+            return false;
+          }
+          const prevTarget = String(st.inputValue || st.navigateUrl || "").trim();
+          return /^https?:\/\//i.test(prevTarget) && normalizeUrlKey(prevTarget) === targetUrlKey;
+        });
+      const emittedKeys = Array.isArray(parsedDecision.keys)
+        ? parsedDecision.keys.map((k) => String(k || "").trim().toLowerCase())
+        : [];
+      const isNewTabCombo =
+        normalizedAction === "key_combo" &&
+        emittedKeys.includes("t") &&
+        (emittedKeys.includes("ctrl") ||
+          emittedKeys.includes("control") ||
+          emittedKeys.includes("cmd") ||
+          emittedKeys.includes("meta")) &&
+        !emittedKeys.includes("shift");
+      const shouldConvertToReload =
+        !userWantsNewTab &&
+        ((userWantsReload &&
+          ((normalizedAction === "open_target" && (isHttpTarget || isBrowserApp)) ||
+            isNewTabCombo)) ||
+          ((normalizedAction === "open_target" || normalizedAction === "navigate") &&
+            priorUrlOpened));
+      if (shouldConvertToReload) {
+        if (userWantsHardReload) {
+          normalizedAction = "key_combo";
+          parsedDecision = {
+            ...parsedDecision,
+            action: "key_combo",
+            key: "",
+            keys: ["ctrl", "shift", "r"],
+            inputValue: "",
+            navigateUrl: "",
+          };
+        } else {
+          normalizedAction = "key_press";
+          parsedDecision = {
+            ...parsedDecision,
+            action: "key_press",
+            key: "f5",
+            keys: [],
+            inputValue: "f5",
+            navigateUrl: "",
+          };
+        }
+        finalDone = false;
+        finalThought = priorUrlOpened
+          ? "La pestaña con esta URL ya fue abierta; recargando la pestaña existente en lugar de abrir una nueva."
+          : "Recargando la pestaña existente del navegador en lugar de abrir una pestaña nueva.";
+        finalAnswer = userWantsHardReload
+          ? "Recargando la pestaña actual (forzada, Ctrl+Shift+R) para evitar abrir una pestaña nueva innecesaria."
+          : "Recargando la pestaña actual (F5) en lugar de abrir una pestaña nueva.";
+      }
+    }
+
     // Gate C: Remote Desktop real-execution & goal-completion verification
     if (isRemoteDesktop && (normalizedAction === "finish" || finalDone)) {
       const hist = Array.isArray(stepHistory) ? stepHistory : [];
@@ -1361,7 +1464,6 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
 
 const IT_BRIDGE_DATA_DIR = path.resolve(process.cwd(), "data");
 const IT_BRIDGE_STORE_FILE = path.join(IT_BRIDGE_DATA_DIR, "it_bridge_store.json");
-const MAX_BRIDGE_TOKENS_PER_COMPANY = 5;
 const MAX_BRIDGE_DEVICES_PER_COMPANY = 250;
 const BRIDGE_SESSION_TTL_SEC = 7200;
 const BRIDGE_SESSION_PREFIX = "itb1";
@@ -1638,15 +1740,83 @@ const verifyBridgeDeviceToken = (companyId, rawToken) => {
   return companyStore.token_hashes.some((stored) => bridgeTimingSafeHexEqual(stored, incomingHash));
 };
 
+const negativeBridgeTokenCache = new Map();
+
+const verifyOrRecoverBridgeDeviceToken = async (companyId, rawToken, deviceId) => {
+  if (!rawToken || rawToken.trim().length < 16 || !bridgeIsSafeId(companyId)) {
+    return { ok: false, revoked: false };
+  }
+  const cleanToken = rawToken.trim();
+  const incomingHash = bridgeHashToken(cleanToken);
+  const companyStore = getBridgeCompanyStore(companyId);
+
+  if (
+    Array.isArray(companyStore.token_hashes) &&
+    companyStore.token_hashes.some((stored) => bridgeTimingSafeHexEqual(stored, incomingHash))
+  ) {
+    return { ok: true, revoked: false };
+  }
+
+  if (
+    Array.isArray(companyStore.revoked_token_hashes) &&
+    companyStore.revoked_token_hashes.some((stored) =>
+      bridgeTimingSafeHexEqual(stored, incomingHash)
+    )
+  ) {
+    return { ok: false, revoked: true };
+  }
+
+  const cleanDeviceId = bridgeSafeStr(deviceId, 96);
+  if (!/^[a-zA-Z0-9_-]{4,96}$/.test(cleanDeviceId)) {
+    return { ok: false, revoked: false };
+  }
+  const tokenId = incomingHash.slice(0, 16);
+  const cacheKey = `${companyId}:${cleanDeviceId}:${tokenId}`;
+  const nowMs = Date.now();
+  const cachedMissUntil = negativeBridgeTokenCache.get(cacheKey) || 0;
+  if (cachedMissUntil > nowMs) {
+    return { ok: false, revoked: false };
+  }
+
+  try {
+    const serverClient = createServerSupabaseClient();
+    const { data: eqMatch, error } = await serverClient
+      .from("it_equipment")
+      .select("id")
+      .eq("company_id", companyId)
+      .filter("hw_data->>bridge_device_id", "eq", cleanDeviceId)
+      .filter("hw_data->>bridge_token_id", "eq", tokenId)
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && eqMatch?.id) {
+      if (!Array.isArray(companyStore.token_hashes)) companyStore.token_hashes = [];
+      if (!companyStore.token_hashes.includes(incomingHash)) {
+        companyStore.token_hashes = [incomingHash, ...companyStore.token_hashes];
+        persistBridgeStoreNow();
+      }
+      negativeBridgeTokenCache.delete(cacheKey);
+      return { ok: true, revoked: false };
+    }
+  } catch {
+    // Transient lookup failure: do not mark revoked
+  }
+
+  if (negativeBridgeTokenCache.size > 500) negativeBridgeTokenCache.clear();
+  negativeBridgeTokenCache.set(cacheKey, nowMs + 60000);
+  return { ok: false, revoked: false };
+};
+
 const issueCompanyBridgeToken = (companyId) => {
   const companyStore = getBridgeCompanyStore(companyId);
   const rawToken = crypto.randomBytes(24).toString("base64url");
   const tokenHash = bridgeHashToken(rawToken);
+  if (!Array.isArray(companyStore.token_hashes)) companyStore.token_hashes = [];
   companyStore.token_hashes = [
     tokenHash,
     ...companyStore.token_hashes.filter((h) => h !== tokenHash),
-  ].slice(0, MAX_BRIDGE_TOKENS_PER_COMPANY);
-  scheduleBridgePersist();
+  ];
+  persistBridgeStoreNow();
   return rawToken;
 };
 
@@ -1967,6 +2137,13 @@ app.post("/api/it-tools/bridge/revoke", async (req, res) => {
   const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
   if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
   const companyStore = getBridgeCompanyStore(companyId);
+  const prevRevoked = Array.isArray(companyStore.revoked_token_hashes)
+    ? companyStore.revoked_token_hashes
+    : [];
+  const currentTokens = Array.isArray(companyStore.token_hashes)
+    ? companyStore.token_hashes
+    : [];
+  companyStore.revoked_token_hashes = Array.from(new Set([...currentTokens, ...prevRevoked]));
   companyStore.token_hashes = [];
   persistBridgeStoreNow();
   return res.json({ ok: true, companyId, activeTokensCount: 0 });
@@ -2010,22 +2187,26 @@ app.post("/api/it-tools/bridge/script", async (req, res) => {
   return res.send(script);
 });
 
-app.post("/api/it-tools/bridge/report", (req, res) => {
+app.post("/api/it-tools/bridge/report", async (req, res) => {
   const companyId = bridgeSafeStr(req.body?.company_id, 120);
+  const rawId = bridgeSafeStr(req.body?.device_id, 96);
   const bridgeTokenHeader =
     typeof req.headers["x-bridge-token"] === "string"
       ? req.headers["x-bridge-token"]
       : extractBridgeBearerToken(req);
 
-  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
+  const tokenCheck = await verifyOrRecoverBridgeDeviceToken(companyId, bridgeTokenHeader, rawId);
+  if (!tokenCheck.ok) {
     return res.status(401).json({
       ok: false,
-      error: "Token del puente inválido o revocado. Descarga un nuevo script desde Herramientas TI.",
+      revoked: tokenCheck.revoked,
+      error: tokenCheck.revoked
+        ? "Token del puente revocado manualmente. Descarga un nuevo script desde Herramientas TI."
+        : "Autorización del puente no reconocida. Descarga un nuevo script desde Herramientas TI.",
     });
   }
 
   const companyStore = getBridgeCompanyStore(companyId);
-  const rawId = bridgeSafeStr(req.body?.device_id, 96);
   const existing = companyStore.devices[rawId];
 
   if (!existing && Object.keys(companyStore.devices).length >= MAX_BRIDGE_DEVICES_PER_COMPANY) {
@@ -2196,15 +2377,20 @@ app.get("/api/it-tools/bridge/remote/state", async (req, res) => {
   });
 });
 
-app.get("/api/it-tools/bridge/remote/poll", (req, res) => {
+app.get("/api/it-tools/bridge/remote/poll", async (req, res) => {
   const companyId = bridgeSafeStr(req.query?.companyId, 120);
   const deviceId = bridgeSafeStr(req.query?.deviceId, 96);
   const bridgeTokenHeader =
     typeof req.headers["x-bridge-token"] === "string"
       ? req.headers["x-bridge-token"]
       : extractBridgeBearerToken(req);
-  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
-    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  const tokenCheck = await verifyOrRecoverBridgeDeviceToken(companyId, bridgeTokenHeader, deviceId);
+  if (!tokenCheck.ok) {
+    return res.status(401).json({
+      ok: false,
+      revoked: tokenCheck.revoked,
+      error: tokenCheck.revoked ? "Token del puente revocado." : "Autorización del puente no reconocida.",
+    });
   }
   const bucket = getRemoteBucket(companyId, deviceId);
   const expMs = Date.parse(bucket.session?.expires_at || "") || 0;
@@ -2220,15 +2406,20 @@ app.get("/api/it-tools/bridge/remote/poll", (req, res) => {
   });
 });
 
-app.post("/api/it-tools/bridge/remote/frame", (req, res) => {
+app.post("/api/it-tools/bridge/remote/frame", async (req, res) => {
   const companyId = bridgeSafeStr(req.body?.company_id, 120);
   const deviceId = bridgeSafeStr(req.body?.device_id, 96);
   const bridgeTokenHeader =
     typeof req.headers["x-bridge-token"] === "string"
       ? req.headers["x-bridge-token"]
       : extractBridgeBearerToken(req);
-  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
-    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  const tokenCheck = await verifyOrRecoverBridgeDeviceToken(companyId, bridgeTokenHeader, deviceId);
+  if (!tokenCheck.ok) {
+    return res.status(401).json({
+      ok: false,
+      revoked: tokenCheck.revoked,
+      error: tokenCheck.revoked ? "Token del puente revocado." : "Autorización del puente no reconocida.",
+    });
   }
   const rawFrame = req.body?.frame;
   if (!rawFrame || typeof rawFrame.data_url !== "string" || !rawFrame.data_url.startsWith("data:image/")) {
@@ -2255,15 +2446,20 @@ app.post("/api/it-tools/bridge/remote/frame", (req, res) => {
   return res.json({ ok: true });
 });
 
-app.post("/api/it-tools/bridge/remote/result", (req, res) => {
+app.post("/api/it-tools/bridge/remote/result", async (req, res) => {
   const companyId = bridgeSafeStr(req.body?.company_id, 120);
   const deviceId = bridgeSafeStr(req.body?.device_id, 96);
   const bridgeTokenHeader =
     typeof req.headers["x-bridge-token"] === "string"
       ? req.headers["x-bridge-token"]
       : extractBridgeBearerToken(req);
-  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
-    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  const tokenCheck = await verifyOrRecoverBridgeDeviceToken(companyId, bridgeTokenHeader, deviceId);
+  if (!tokenCheck.ok) {
+    return res.status(401).json({
+      ok: false,
+      revoked: tokenCheck.revoked,
+      error: tokenCheck.revoked ? "Token del puente revocado." : "Autorización del puente no reconocida.",
+    });
   }
   const result = req.body?.result;
   if (!result || typeof result.id !== "string") {
