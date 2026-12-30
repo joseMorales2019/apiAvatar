@@ -720,7 +720,7 @@ app.post("/api/ui-tars/act", async (req, res) => {
     const systemInstruction = `Eres UI-TARS Desktop 3.0 impulsado por Grok 4.7 (xAI), un agente autónomo GUI en tiempo real.
 Devuelve SIEMPRE un JSON válido con las claves exactas:
 - "thought": string
-- "action": "click" | "type" | "scroll" | "navigate" | "finish"
+- "action": "click" | "type" | "scroll" | "navigate" | "terminal" | "finish"
 - "targetId": string | null
 - "xPercent": number (0..100)
 - "yPercent": number (0..100)
@@ -731,6 +731,7 @@ Devuelve SIEMPRE un JSON válido con las claves exactas:
 - "answer": string
 - "annotations": array opcional con objetos de tipo "line", "polyline", "arrow", "box", "circle", "text" o "point" usando coordenadas 0..100 para hacer líneas, escribir texto, seleccionar y señalar objetos en pantalla según lo requiera la respuesta.
 - "done": boolean
+Si el usuario pide ejecutar un comando de PowerShell o consola: devuelve action: "terminal", inputValue con el comando/script completo, done: false.
 Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "type", targetId: "google-search-input", xPercent: 50, yPercent: 44, inputValue: término y navigateUrl: "https://www.google.com/search?q=" + encodeURIComponent(termino) + "&igu=1".`;
 
     const contextPayload = {
@@ -806,7 +807,7 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
 
     return res.json({
       thought: String(parsedDecision.thought || "Analizando la interfaz activa."),
-      action: ["click", "type", "scroll", "navigate", "finish"].includes(
+      action: ["click", "type", "scroll", "navigate", "terminal", "finish"].includes(
         parsedDecision.action
       )
         ? parsedDecision.action
@@ -832,6 +833,885 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
       error: error?.message || "Error al procesar la acción de UI-TARS.",
     });
   }
+});
+
+// ========================================
+// PUENTE PYTHON HERRAMIENTAS TI
+// ========================================
+
+const IT_BRIDGE_DATA_DIR = path.resolve(process.cwd(), "data");
+const IT_BRIDGE_STORE_FILE = path.join(IT_BRIDGE_DATA_DIR, "it_bridge_store.json");
+const MAX_BRIDGE_TOKENS_PER_COMPANY = 5;
+const MAX_BRIDGE_DEVICES_PER_COMPANY = 250;
+const BRIDGE_SESSION_TTL_SEC = 7200;
+const BRIDGE_SESSION_PREFIX = "itb1";
+const BRIDGE_SESSION_SECRET =
+  process.env.IT_BRIDGE_SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+
+const bridgeHashToken = (token) =>
+  crypto.createHash("sha256").update(token, "utf8").digest("hex");
+
+const bridgeTimingSafeHexEqual = (a, b) => {
+  try {
+    const ba = Buffer.from(a, "hex");
+    const bb = Buffer.from(b, "hex");
+    if (ba.length !== bb.length || ba.length === 0) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  } catch {
+    return false;
+  }
+};
+
+const bridgeSafeStr = (val, maxLen = 160, fallback = "") => {
+  if (val === null || val === undefined) return fallback;
+  return String(val)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+    .trim()
+    .slice(0, maxLen);
+};
+
+const bridgeSafeNum = (val, min = 0, max = 1e9, fallback = 0) => {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Number(n.toFixed(2))));
+};
+
+const bridgeSafeInt = (val, min = 0, max = 1e9, fallback = 0) => {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+};
+
+const bridgeIsSafeId = (val) =>
+  typeof val === "string" && /^[a-zA-Z0-9_-]{3,120}$/.test(val.trim());
+
+const bridgeIsValidHttpUrl = (raw) => {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+};
+
+const bridgeIsSha256Hex = (val) =>
+  typeof val === "string" && /^[a-f0-9]{64}$/i.test(val.trim());
+
+const slugifyBridgeFilename = (name) => {
+  const cleaned = String(name || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+  return cleaned || "empresa";
+};
+
+const loadBridgeStore = () => {
+  try {
+    if (fs.existsSync(IT_BRIDGE_STORE_FILE)) {
+      const raw = fs.readFileSync(IT_BRIDGE_STORE_FILE, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && parsed.companies && typeof parsed.companies === "object") {
+        return parsed;
+      }
+    }
+  } catch {
+    console.warn("⚠️ [IT Bridge] No se pudo leer el almacén previo, iniciando limpio.");
+  }
+  return { companies: {} };
+};
+
+let bridgeStoreData = loadBridgeStore();
+let bridgePersistTimer = null;
+
+const persistBridgeStoreNow = () => {
+  try {
+    if (!fs.existsSync(IT_BRIDGE_DATA_DIR)) {
+      fs.mkdirSync(IT_BRIDGE_DATA_DIR, { recursive: true });
+    }
+    const tmpFile = IT_BRIDGE_STORE_FILE + ".tmp";
+    fs.writeFileSync(tmpFile, JSON.stringify(bridgeStoreData, null, 2), "utf8");
+    fs.renameSync(tmpFile, IT_BRIDGE_STORE_FILE);
+  } catch (err) {
+    console.warn("⚠️ [IT Bridge] No se pudo guardar snapshot local:", err?.message || err);
+  }
+};
+
+const scheduleBridgePersist = () => {
+  if (bridgePersistTimer) return;
+  bridgePersistTimer = setTimeout(() => {
+    bridgePersistTimer = null;
+    persistBridgeStoreNow();
+  }, 1000);
+};
+
+const getBridgeCompanyStore = (companyId) => {
+  if (!bridgeStoreData.companies[companyId]) {
+    bridgeStoreData.companies[companyId] = { token_hashes: [], devices: {} };
+  }
+  return bridgeStoreData.companies[companyId];
+};
+
+const computeBridgeIsOnline = (device, nowMs = Date.now()) => {
+  if (!device.online) return false;
+  const lastMs = Date.parse(device.last_seen_at);
+  if (!Number.isFinite(lastMs)) return false;
+  const timeoutMs = Math.max(22000, Math.min(180000, (device.report_interval_sec || 5) * 3500));
+  return nowMs - lastMs <= timeoutMs;
+};
+
+const formatBridgeDeviceForClient = (device, nowMs = Date.now()) => {
+  const onlineNow = computeBridgeIsOnline(device, nowMs);
+  return {
+    ...device,
+    online: onlineNow,
+    status: onlineNow ? "Funcional (En línea)" : "Desconectado (Offline)",
+  };
+};
+
+const signBridgeSessionToken = (userId, companyId) => {
+  const expSec = Math.floor(Date.now() / 1000) + BRIDGE_SESSION_TTL_SEC;
+  const payloadB64 = Buffer.from(
+    JSON.stringify({ sub: userId, cid: companyId, exp: expSec }),
+    "utf8"
+  ).toString("base64url");
+  const sigB64 = crypto
+    .createHmac("sha256", BRIDGE_SESSION_SECRET)
+    .update(`${BRIDGE_SESSION_PREFIX}.${payloadB64}`, "utf8")
+    .digest("base64url");
+  return {
+    token: `${BRIDGE_SESSION_PREFIX}.${payloadB64}.${sigB64}`,
+    expMs: expSec * 1000,
+  };
+};
+
+const verifyBridgeSessionToken = (rawToken, expectedCompanyId) => {
+  const parts = rawToken.split(".");
+  if (parts.length !== 3 || parts[0] !== BRIDGE_SESSION_PREFIX) return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSigHex = crypto
+    .createHmac("sha256", BRIDGE_SESSION_SECRET)
+    .update(`${BRIDGE_SESSION_PREFIX}.${payloadB64}`, "utf8")
+    .digest("hex");
+
+  let providedSigHex = "";
+  try {
+    providedSigHex = Buffer.from(sigB64, "base64url").toString("hex");
+  } catch {
+    return null;
+  }
+  if (!bridgeTimingSafeHexEqual(providedSigHex, expectedSigHex)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !parsed ||
+      typeof parsed.sub !== "string" ||
+      typeof parsed.cid !== "string" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= nowSec ||
+      parsed.cid !== expectedCompanyId ||
+      !bridgeIsSafeId(parsed.sub)
+    ) {
+      return null;
+    }
+    return { userId: parsed.sub, companyId: parsed.cid };
+  } catch {
+    return null;
+  }
+};
+
+const verifyBridgeCompanyOwner = async (accessToken, companyId) => {
+  if (!accessToken || accessToken.trim().length < 20) {
+    return { ok: false, status: 401, error: "Sesión requerida para acceder al puente de Herramientas TI." };
+  }
+  if (!bridgeIsSafeId(companyId)) {
+    return { ok: false, status: 400, error: "Identificador de empresa inválido." };
+  }
+
+  const trimmedToken = accessToken.trim();
+
+  if (trimmedToken.startsWith(`${BRIDGE_SESSION_PREFIX}.`)) {
+    const claims = verifyBridgeSessionToken(trimmedToken, companyId);
+    if (!claims) {
+      return { ok: false, status: 401, error: "Sesión del puente expirada o inválida. Reintentando..." };
+    }
+    try {
+      const serverClient = createServerSupabaseClient();
+      const { data: company } = await serverClient
+        .from("it_companies")
+        .select("id, name, owner_id")
+        .eq("id", companyId)
+        .maybeSingle();
+      const companyName = company?.name ? bridgeSafeStr(company.name, 120, "Empresa") : "Empresa";
+      return { ok: true, userId: claims.userId, companyName };
+    } catch {
+      return { ok: true, userId: claims.userId, companyName: "Empresa" };
+    }
+  }
+
+  try {
+    const userClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      global: { headers: { Authorization: `Bearer ${trimmedToken}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: userData, error: userErr } = await userClient.auth.getUser(trimmedToken);
+    if (userErr || !userData?.user?.id) {
+      return { ok: false, status: 401, error: "Token de sesión inválido o expirado." };
+    }
+
+    const authUserId = userData.user.id;
+    const authEmail = bridgeSafeStr(userData.user.email, 160).toLowerCase();
+
+    const { data: company, error: compErr } = await userClient
+      .from("it_companies")
+      .select("id, name, owner_id")
+      .eq("id", companyId)
+      .maybeSingle();
+
+    if (compErr || !company) {
+      return { ok: false, status: 403, error: "No tienes permiso sobre esta empresa." };
+    }
+
+    if (company.owner_id === authUserId) {
+      return { ok: true, userId: authUserId, companyName: bridgeSafeStr(company.name, 120, "Empresa") };
+    }
+
+    if (authEmail) {
+      const { data: ownerProf } = await userClient
+        .from("profiles")
+        .select("id, email")
+        .eq("id", company.owner_id)
+        .maybeSingle();
+      if (ownerProf && bridgeSafeStr(ownerProf.email, 160).toLowerCase() === authEmail) {
+        return { ok: true, userId: ownerProf.id, companyName: bridgeSafeStr(company.name, 120, "Empresa") };
+      }
+    }
+
+    return { ok: false, status: 403, error: "No tienes permiso sobre esta empresa." };
+  } catch {
+    return { ok: false, status: 500, error: "Error al verificar permisos de usuario." };
+  }
+};
+
+const extractBridgeBearerToken = (req) => {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.toLowerCase().startsWith("bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return undefined;
+};
+
+const verifyBridgeDeviceToken = (companyId, rawToken) => {
+  if (!rawToken || rawToken.trim().length < 16 || !bridgeIsSafeId(companyId)) return false;
+  const companyStore = bridgeStoreData.companies[companyId];
+  if (!companyStore || !Array.isArray(companyStore.token_hashes) || companyStore.token_hashes.length === 0) {
+    return false;
+  }
+  const incomingHash = bridgeHashToken(rawToken.trim());
+  return companyStore.token_hashes.some((stored) => bridgeTimingSafeHexEqual(stored, incomingHash));
+};
+
+const issueCompanyBridgeToken = (companyId) => {
+  const companyStore = getBridgeCompanyStore(companyId);
+  const rawToken = crypto.randomBytes(24).toString("base64url");
+  const tokenHash = bridgeHashToken(rawToken);
+  companyStore.token_hashes = [
+    tokenHash,
+    ...companyStore.token_hashes.filter((h) => h !== tokenHash),
+  ].slice(0, MAX_BRIDGE_TOKENS_PER_COMPANY);
+  scheduleBridgePersist();
+  return rawToken;
+};
+
+const sanitizeBridgeDevicePayload = (body, companyId, existing) => {
+  if (!body || typeof body !== "object") return null;
+  const rawDeviceId = bridgeSafeStr(body.device_id, 96);
+  const deviceId = /^[a-zA-Z0-9_-]{4,96}$/.test(rawDeviceId) ? rawDeviceId : "";
+  if (!deviceId) return null;
+
+  const nowIso = new Date().toISOString();
+  const isOfflineSignal = body.action === "offline";
+  const disks = Array.isArray(body.disks)
+    ? body.disks.slice(0, 12).map((d) => ({
+        mount: bridgeSafeStr(d?.mount, 64, "/"),
+        device: bridgeSafeStr(d?.device, 80, ""),
+        fstype: bridgeSafeStr(d?.fstype, 32, ""),
+        total_gb: bridgeSafeNum(d?.total_gb, 0, 1000000),
+        used_gb: bridgeSafeNum(d?.used_gb, 0, 1000000),
+        free_gb: bridgeSafeNum(d?.free_gb, 0, 1000000),
+        percent: bridgeSafeNum(d?.percent, 0, 100),
+      }))
+    : existing?.disks || [];
+
+  const diskSummaryPercent =
+    disks.length > 0
+      ? (() => {
+          const total = disks.reduce((s, d) => s + d.total_gb, 0);
+          const used = disks.reduce((s, d) => s + d.used_gb, 0);
+          return total > 0 ? bridgeSafeNum((used / total) * 100, 0, 100) : disks[0].percent;
+        })()
+      : existing?.disk_summary_percent || 0;
+
+  const rawType = bridgeSafeStr(body.device_type, 24, existing?.device_type || "PC");
+  const deviceType = rawType === "Laptop" || rawType === "Servidor" ? rawType : "PC";
+  const reportIntervalSec = bridgeSafeInt(body.report_interval_sec, 2, 300, existing?.report_interval_sec || 5);
+  const batteryPctRaw = body.battery_percent;
+  const batteryPercent =
+    batteryPctRaw === null || batteryPctRaw === undefined || batteryPctRaw === ""
+      ? existing?.battery_percent ?? null
+      : bridgeSafeNum(batteryPctRaw, 0, 100);
+
+  return {
+    ...existing,
+    ...body,
+    device_id: deviceId,
+    company_id: companyId,
+    section_id: bridgeSafeStr(body.section_id, 100, existing?.section_id || ""),
+    section_name: bridgeSafeStr(body.section_name, 100, existing?.section_name || ""),
+    responsible: bridgeSafeStr(body.responsible, 120, existing?.responsible || "Sin asignar"),
+    hostname: bridgeSafeStr(body.hostname, 120, existing?.hostname || deviceId),
+    device_type: deviceType,
+    brand: bridgeSafeStr(body.brand, 80, existing?.brand || "Genérico"),
+    model: bridgeSafeStr(body.model, 120, existing?.model || "Equipo"),
+    serial: bridgeSafeStr(body.serial, 100, existing?.serial || ""),
+    os_name: bridgeSafeStr(body.os_name, 80, existing?.os_name || ""),
+    os_version: bridgeSafeStr(body.os_version, 120, existing?.os_version || ""),
+    os_arch: bridgeSafeStr(body.os_arch, 32, existing?.os_arch || ""),
+    cpu_model: bridgeSafeStr(body.cpu_model, 140, existing?.cpu_model || ""),
+    cpu_cores: bridgeSafeInt(body.cpu_cores, 1, 1024, existing?.cpu_cores || 1),
+    cpu_logical: bridgeSafeInt(body.cpu_logical, 1, 2048, existing?.cpu_logical || 1),
+    cpu_percent: bridgeSafeNum(body.cpu_percent, 0, 100, existing?.cpu_percent || 0),
+    ram_total_gb: bridgeSafeNum(body.ram_total_gb, 0, 65536, existing?.ram_total_gb || 0),
+    ram_used_gb: bridgeSafeNum(body.ram_used_gb, 0, 65536, existing?.ram_used_gb || 0),
+    ram_free_gb: bridgeSafeNum(body.ram_free_gb, 0, 65536, existing?.ram_free_gb || 0),
+    ram_percent: bridgeSafeNum(body.ram_percent, 0, 100, existing?.ram_percent || 0),
+    disks,
+    disk_summary_percent: diskSummaryPercent,
+    ip: bridgeSafeStr(body.ip, 64, existing?.ip || ""),
+    mac: bridgeSafeStr(body.mac, 40, existing?.mac || ""),
+    battery_percent: batteryPercent,
+    uptime_seconds: bridgeSafeInt(body.uptime_seconds, 0, 1e9, existing?.uptime_seconds || 0),
+    report_interval_sec: reportIntervalSec,
+    online: !isOfflineSignal,
+    status: isOfflineSignal ? "Desconectado (Offline)" : "Funcional (En línea)",
+    last_seen_at: nowIso,
+    first_seen_at: existing?.first_seen_at || nowIso,
+    inventory_updated_at: bridgeSafeStr(body.inventory_updated_at, 40, existing?.inventory_updated_at || nowIso),
+  };
+};
+
+const buildCompactPythonBridgeScript = (config) => {
+  const encodedConfigLiteral = JSON.stringify(
+    JSON.stringify({
+      server_url: config.serverUrl.replace(/\/+$/, ""),
+      supabase_url: SUPABASE_URL,
+      supabase_key: SUPABASE_ANON_KEY,
+      company_id: config.companyId,
+      company_name: config.companyName,
+      section_id: config.sectionId,
+      section_name: config.sectionName,
+      default_responsible: config.defaultResponsible,
+      bridge_token: config.bridgeToken,
+      bridge_token_id: bridgeHashToken(config.bridgeToken).slice(0, 16),
+      interval_sec: config.intervalSec,
+      allow_remote_control: config.allowRemoteControl !== false,
+    })
+  );
+
+  return `#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+import getpass, hashlib, json, os, platform, socket, subprocess, time, urllib.error, urllib.request, uuid
+
+CONFIG = json.loads(${encodedConfigLiteral})
+
+def get_device_id():
+    raw = f"{platform.node()}|{uuid.getnode()}|{platform.system()}"
+    return "dev_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:18]
+
+def get_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+def build_payload(action="heartbeat"):
+    return {
+        "action": action,
+        "company_id": CONFIG["company_id"],
+        "section_id": CONFIG.get("section_id") or "",
+        "section_name": CONFIG.get("section_name") or "",
+        "responsible": CONFIG.get("default_responsible") or getpass.getuser(),
+        "device_id": get_device_id(),
+        "hostname": platform.node() or "Equipo",
+        "device_type": "PC",
+        "os_name": platform.system(),
+        "os_version": platform.version(),
+        "os_arch": platform.machine(),
+        "os_user": getpass.getuser(),
+        "cpu_cores": os.cpu_count() or 1,
+        "ip": get_ip(),
+        "agent_version": "2.0.0-compact",
+        "report_interval_sec": CONFIG.get("interval_sec", 5),
+    }
+
+def post_json(url, data, headers):
+    req = urllib.request.Request(url, data=json.dumps(data).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return resp.status
+
+def main():
+    dev_id = get_device_id()
+    interval = max(2, int(CONFIG.get("interval_sec", 5)))
+    while True:
+        payload = build_payload("heartbeat")
+        try:
+            post_json(
+                CONFIG["server_url"] + "/api/it-tools/bridge/report",
+                payload,
+                {"Content-Type": "application/json", "X-Bridge-Token": CONFIG["bridge_token"]},
+            )
+            if CONFIG.get("allow_remote_control", True):
+                poll_url = CONFIG["server_url"] + f"/api/it-tools/bridge/remote/poll?companyId={CONFIG['company_id']}&deviceId={dev_id}"
+                req = urllib.request.Request(poll_url, headers={"X-Bridge-Token": CONFIG["bridge_token"]})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    info = json.loads(resp.read().decode("utf-8"))
+                    for cmd in info.get("commands", []):
+                        if cmd.get("type") == "terminal_exec":
+                            c = (cmd.get("payload") or {}).get("command", "")
+                            p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=25)
+                            out = (p.stdout or "") + (p.stderr or "")
+                            post_json(
+                                CONFIG["server_url"] + "/api/it-tools/bridge/remote/result",
+                                {"company_id": CONFIG["company_id"], "device_id": dev_id, "result": {"id": cmd.get("id"), "ok": p.returncode == 0, "output": out[:4000]}},
+                                {"Content-Type": "application/json", "X-Bridge-Token": CONFIG["bridge_token"]},
+                            )
+        except Exception:
+            pass
+        time.sleep(interval)
+
+if __name__ == "__main__":
+    main()
+`;
+};
+
+const bridgeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 900,
+  message: { ok: false, error: "Límite de reportes alcanzado temporalmente. Reintenta en unos segundos." },
+  validate: false,
+});
+app.use("/api/it-tools/bridge", bridgeLimiter);
+
+const bridgeSessionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { ok: false, error: "Demasiados intentos de autenticación del puente. Espera unos minutos." },
+  validate: false,
+});
+
+app.post("/api/it-tools/bridge/session", bridgeSessionLimiter, async (req, res) => {
+  const profileId = bridgeSafeStr(req.body?.profileId, 120);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const emailHash = bridgeSafeStr(req.body?.emailHash, 64).toLowerCase();
+  const credentialHash = bridgeSafeStr(req.body?.credentialHash, 64).toLowerCase();
+
+  if (!bridgeIsSafeId(profileId) || !bridgeIsSafeId(companyId)) {
+    return res.status(400).json({ ok: false, error: "Datos de sesión o empresa inválidos." });
+  }
+
+  try {
+    const serverClient = createServerSupabaseClient();
+    const [profileRes, companyRes] = await Promise.all([
+      serverClient.from("profiles").select("id, email, password").eq("id", profileId).maybeSingle(),
+      serverClient.from("it_companies").select("id, name, owner_id").eq("id", companyId).eq("owner_id", profileId).maybeSingle(),
+    ]);
+
+    const profile = profileRes.data;
+    const company = companyRes.data;
+
+    if (profileRes.error || companyRes.error || !profile || !company) {
+      return res.status(403).json({ ok: false, error: "No se pudo validar tu propiedad sobre esta empresa." });
+    }
+
+    const storedEmail = bridgeSafeStr(profile.email, 160).toLowerCase();
+    if (storedEmail) {
+      if (!bridgeIsSha256Hex(emailHash) || !bridgeTimingSafeHexEqual(emailHash, bridgeHashToken(storedEmail))) {
+        return res.status(401).json({ ok: false, error: "No se pudo verificar tu sesión actual. Vuelve a iniciar sesión e intenta de nuevo." });
+      }
+    }
+
+    const storedPassword = typeof profile.password === "string" ? profile.password : "";
+    if (storedPassword.length > 0) {
+      if (!bridgeIsSha256Hex(credentialHash) || !bridgeTimingSafeHexEqual(credentialHash, bridgeHashToken(storedPassword))) {
+        return res.status(401).json({ ok: false, error: "No se pudo verificar tu sesión actual. Vuelve a iniciar sesión e intenta de nuevo." });
+      }
+    }
+
+    const { token, expMs } = signBridgeSessionToken(profile.id, company.id);
+    const companyStore = getBridgeCompanyStore(company.id);
+
+    return res.json({
+      ok: true,
+      sessionToken: token,
+      expiresAt: new Date(expMs).toISOString(),
+      expiresInSec: BRIDGE_SESSION_TTL_SEC,
+      activeTokensCount: companyStore.token_hashes.length,
+    });
+  } catch {
+    return res.status(500).json({ ok: false, error: "Error al iniciar la sesión segura del puente TI." });
+  }
+});
+
+app.post("/api/it-tools/bridge/token", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+  const token = issueCompanyBridgeToken(companyId);
+  return res.json({
+    ok: true,
+    companyId,
+    activeTokensCount: getBridgeCompanyStore(companyId).token_hashes.length,
+    token,
+  });
+});
+
+app.post("/api/it-tools/bridge/revoke", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+  const companyStore = getBridgeCompanyStore(companyId);
+  companyStore.token_hashes = [];
+  persistBridgeStoreNow();
+  return res.json({ ok: true, companyId, activeTokensCount: 0 });
+});
+
+app.post("/api/it-tools/bridge/script", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
+  const rawServerUrl = bridgeSafeStr(req.body?.serverUrl, 240);
+  const fallbackOrigin = `${req.protocol}://${req.get("host") || "apiavatar.onrender.com"}`;
+  const serverUrl = rawServerUrl && bridgeIsValidHttpUrl(rawServerUrl) ? rawServerUrl : fallbackOrigin;
+
+  const sectionId = bridgeSafeStr(req.body?.sectionId, 100);
+  const sectionName = bridgeSafeStr(req.body?.sectionName, 100);
+  const defaultResponsible = bridgeSafeStr(req.body?.responsible, 120);
+  const intervalSec = bridgeSafeInt(req.body?.intervalSec, 2, 300, 5);
+  const allowRemoteControl = req.body?.allowRemoteControl !== false;
+
+  const bridgeToken = issueCompanyBridgeToken(companyId);
+  const script = buildCompactPythonBridgeScript({
+    serverUrl,
+    companyId,
+    companyName: auth.companyName,
+    sectionId,
+    sectionName,
+    defaultResponsible,
+    bridgeToken,
+    intervalSec,
+    allowRemoteControl,
+  });
+
+  const filename = `puente_inventario_${slugifyBridgeFilename(auth.companyName)}.py`;
+  res.setHeader("Content-Type", "text/x-python; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.setHeader("X-Bridge-Filename", filename);
+  res.setHeader("X-Bridge-Template", "compact");
+  res.setHeader("Access-Control-Expose-Headers", "X-Bridge-Filename, X-Bridge-Template, Content-Disposition");
+  return res.send(script);
+});
+
+app.post("/api/it-tools/bridge/report", (req, res) => {
+  const companyId = bridgeSafeStr(req.body?.company_id, 120);
+  const bridgeTokenHeader =
+    typeof req.headers["x-bridge-token"] === "string"
+      ? req.headers["x-bridge-token"]
+      : extractBridgeBearerToken(req);
+
+  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
+    return res.status(401).json({
+      ok: false,
+      error: "Token del puente inválido o revocado. Descarga un nuevo script desde Herramientas TI.",
+    });
+  }
+
+  const companyStore = getBridgeCompanyStore(companyId);
+  const rawId = bridgeSafeStr(req.body?.device_id, 96);
+  const existing = companyStore.devices[rawId];
+
+  if (!existing && Object.keys(companyStore.devices).length >= MAX_BRIDGE_DEVICES_PER_COMPANY) {
+    return res.status(429).json({ ok: false, error: "Se alcanzó el límite de equipos simultáneos para esta empresa." });
+  }
+
+  const sanitized = sanitizeBridgeDevicePayload(req.body, companyId, existing);
+  if (!sanitized) return res.status(400).json({ ok: false, error: "Datos del equipo inválidos." });
+
+  companyStore.devices[sanitized.device_id] = sanitized;
+  scheduleBridgePersist();
+
+  const formatted = formatBridgeDeviceForClient(sanitized);
+  io.to(`it-company:${companyId}`).emit("it-bridge:device-updated", formatted);
+  return res.json({ ok: true, device_id: sanitized.device_id, online: formatted.online });
+});
+
+app.get("/api/it-tools/bridge/devices", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.query?.companyId, 120);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
+  const companyStore = getBridgeCompanyStore(companyId);
+  const nowMs = Date.now();
+  const devices = Object.values(companyStore.devices)
+    .map((d) => formatBridgeDeviceForClient(d, nowMs))
+    .sort((a, b) => Number(b.online) - Number(a.online) || (b.last_seen_at || "").localeCompare(a.last_seen_at || ""));
+
+  return res.json({
+    ok: true,
+    companyId,
+    activeTokensCount: companyStore.token_hashes.length,
+    devices,
+    serverTime: new Date(nowMs).toISOString(),
+  });
+});
+
+app.delete("/api/it-tools/bridge/devices/:deviceId", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.query?.companyId, 120);
+  const deviceId = bridgeSafeStr(req.params?.deviceId, 96);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
+  const companyStore = getBridgeCompanyStore(companyId);
+  if (companyStore.devices[deviceId]) {
+    delete companyStore.devices[deviceId];
+    scheduleBridgePersist();
+    io.to(`it-company:${companyId}`).emit("it-bridge:device-removed", { companyId, device_id: deviceId });
+  }
+  return res.json({ ok: true, companyId, device_id: deviceId });
+});
+
+const REMOTE_ALLOWED_ACTIONS = new Set([
+  "mouse_move", "mouse_click", "mouse_drag", "mouse_scroll",
+  "key_press", "key_combo", "type_text", "input_batch", "screenshot",
+  "clipboard_get", "clipboard_set", "popup_message", "open_target",
+  "power_action", "audio_action", "process_list", "process_kill",
+  "file_list", "file_mkdir", "file_delete", "file_download", "file_upload",
+  "terminal_exec",
+]);
+const remoteBuckets = new Map();
+const getRemoteBucket = (companyId, deviceId) => {
+  const key = `${companyId}:${deviceId}`;
+  let b = remoteBuckets.get(key);
+  if (!b) {
+    b = { session: null, frame: null, capabilities: null, commands: [], results: [] };
+    remoteBuckets.set(key, b);
+  }
+  return b;
+};
+
+app.post("/api/it-tools/bridge/remote/session", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const deviceId = bridgeSafeStr(req.body?.deviceId, 96);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+  if (!bridgeIsSafeId(deviceId)) return res.status(400).json({ ok: false, error: "Identificador de equipo inválido." });
+
+  const bucket = getRemoteBucket(companyId, deviceId);
+  const active = Boolean(req.body?.active);
+  bucket.session = {
+    active,
+    session_id: bridgeSafeStr(req.body?.session_id, 80, `rs_${Date.now()}`),
+    requested_by: bridgeSafeStr(req.body?.requested_by, 120, "Administrador TI"),
+    quality: bridgeSafeInt(req.body?.quality, 25, 90, 60),
+    max_width: bridgeSafeInt(req.body?.max_width, 480, 1920, 1120),
+    monitor_index: bridgeSafeInt(req.body?.monitor_index, 0, 8, 0),
+    updated_at: new Date().toISOString(),
+    expires_at: active ? new Date(Date.now() + 90000).toISOString() : new Date().toISOString(),
+  };
+  if (!active) bucket.commands = [];
+  io.to(`it-company:${companyId}`).emit("it-remote:session", { device_id: deviceId, session: bucket.session });
+  return res.json({ ok: true, session: bucket.session });
+});
+
+app.post("/api/it-tools/bridge/remote/action", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.body?.companyId, 120);
+  const deviceId = bridgeSafeStr(req.body?.deviceId, 96);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+
+  const rawCmd = req.body?.command;
+  const type = bridgeSafeStr(rawCmd?.type, 40);
+  if (!bridgeIsSafeId(deviceId) || !REMOTE_ALLOWED_ACTIONS.has(type)) {
+    return res.status(400).json({ ok: false, error: "Acción remota no válida o no permitida." });
+  }
+  const bucket = getRemoteBucket(companyId, deviceId);
+  const cmd = {
+    id: bridgeSafeStr(rawCmd?.id, 80, `rc_${Date.now()}`),
+    type,
+    payload: rawCmd?.payload && typeof rawCmd.payload === "object" ? rawCmd.payload : {},
+    issued_by: bridgeSafeStr(rawCmd?.issued_by, 120, "Administrador TI"),
+    created_at: new Date().toISOString(),
+  };
+  if (type === "mouse_move") {
+    bucket.commands = bucket.commands.filter((c) => c.type !== "mouse_move");
+  }
+  bucket.commands = [...bucket.commands.slice(-29), cmd];
+  return res.json({ ok: true, id: cmd.id });
+});
+
+app.get("/api/it-tools/bridge/remote/state", async (req, res) => {
+  const accessToken = extractBridgeBearerToken(req);
+  const companyId = bridgeSafeStr(req.query?.companyId, 120);
+  const deviceId = bridgeSafeStr(req.query?.deviceId, 96);
+  const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+  const bucket = getRemoteBucket(companyId, deviceId);
+  return res.json({
+    ok: true,
+    session: bucket.session,
+    frame: bucket.frame,
+    capabilities: bucket.capabilities,
+    results: bucket.results,
+  });
+});
+
+app.get("/api/it-tools/bridge/remote/poll", (req, res) => {
+  const companyId = bridgeSafeStr(req.query?.companyId, 120);
+  const deviceId = bridgeSafeStr(req.query?.deviceId, 96);
+  const bridgeTokenHeader =
+    typeof req.headers["x-bridge-token"] === "string"
+      ? req.headers["x-bridge-token"]
+      : extractBridgeBearerToken(req);
+  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
+    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  }
+  const bucket = getRemoteBucket(companyId, deviceId);
+  const expMs = Date.parse(bucket.session?.expires_at || "") || 0;
+  const active = Boolean(bucket.session?.active) && expMs > Date.now();
+  if (!active && bucket.session?.active) {
+    bucket.session = { ...bucket.session, active: false };
+  }
+  const queued = active ? bucket.commands.splice(0, 20) : [];
+  return res.json({
+    ok: true,
+    session: active ? bucket.session : { active: false },
+    commands: queued,
+  });
+});
+
+app.post("/api/it-tools/bridge/remote/frame", (req, res) => {
+  const companyId = bridgeSafeStr(req.body?.company_id, 120);
+  const deviceId = bridgeSafeStr(req.body?.device_id, 96);
+  const bridgeTokenHeader =
+    typeof req.headers["x-bridge-token"] === "string"
+      ? req.headers["x-bridge-token"]
+      : extractBridgeBearerToken(req);
+  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
+    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  }
+  const rawFrame = req.body?.frame;
+  if (!rawFrame || typeof rawFrame.data_url !== "string" || !rawFrame.data_url.startsWith("data:image/jpeg;base64,")) {
+    return res.status(400).json({ ok: false, error: "Fotograma inválido." });
+  }
+  if (rawFrame.data_url.length > 700000) {
+    return res.status(413).json({ ok: false, error: "Fotograma excede tamaño máximo." });
+  }
+  const bucket = getRemoteBucket(companyId, deviceId);
+  bucket.frame = rawFrame;
+  if (req.body?.capabilities && typeof req.body.capabilities === "object") {
+    bucket.capabilities = req.body.capabilities;
+  }
+  io.to(`it-company:${companyId}`).emit("it-remote:frame", {
+    device_id: deviceId,
+    frame: bucket.frame,
+    capabilities: bucket.capabilities,
+  });
+  return res.json({ ok: true });
+});
+
+app.post("/api/it-tools/bridge/remote/result", (req, res) => {
+  const companyId = bridgeSafeStr(req.body?.company_id, 120);
+  const deviceId = bridgeSafeStr(req.body?.device_id, 96);
+  const bridgeTokenHeader =
+    typeof req.headers["x-bridge-token"] === "string"
+      ? req.headers["x-bridge-token"]
+      : extractBridgeBearerToken(req);
+  if (!verifyBridgeDeviceToken(companyId, bridgeTokenHeader)) {
+    return res.status(401).json({ ok: false, error: "Token del puente inválido." });
+  }
+  const result = req.body?.result;
+  if (!result || typeof result.id !== "string") {
+    return res.status(400).json({ ok: false, error: "Resultado inválido." });
+  }
+  const bucket = getRemoteBucket(companyId, deviceId);
+  bucket.results = [result, ...bucket.results.filter((r) => r.id !== result.id)].slice(0, 25);
+  io.to(`it-company:${companyId}`).emit("it-remote:result", {
+    device_id: deviceId,
+    result,
+  });
+  return res.json({ ok: true });
+});
+
+setInterval(() => {
+  const nowMs = Date.now();
+  let changed = false;
+  for (const [companyId, companyStore] of Object.entries(bridgeStoreData.companies)) {
+    for (const device of Object.values(companyStore.devices)) {
+      if (device.online && !computeBridgeIsOnline(device, nowMs)) {
+        device.online = false;
+        device.status = "Desconectado (Offline)";
+        changed = true;
+        io.to(`it-company:${companyId}`).emit("it-bridge:device-updated", formatBridgeDeviceForClient(device, nowMs));
+      }
+    }
+  }
+  if (changed) scheduleBridgePersist();
+}, 15000);
+
+io.on("connection", (socket) => {
+  socket.on("it-bridge:join", async (payload) => {
+    try {
+      const companyId = bridgeSafeStr(payload?.companyId, 120);
+      const accessToken = typeof payload?.accessToken === "string" ? payload.accessToken : undefined;
+      const auth = await verifyBridgeCompanyOwner(accessToken, companyId);
+      if (!auth.ok) {
+        socket.emit("it-bridge:error", { error: auth.error });
+        return;
+      }
+      const room = `it-company:${companyId}`;
+      socket.join(room);
+      const companyStore = getBridgeCompanyStore(companyId);
+      const nowMs = Date.now();
+      const devices = Object.values(companyStore.devices).map((d) => formatBridgeDeviceForClient(d, nowMs));
+      socket.emit("it-bridge:snapshot", { companyId, devices });
+    } catch {
+      socket.emit("it-bridge:error", { error: "No se pudo suscribir a los equipos en tiempo real." });
+    }
+  });
+
+  socket.on("it-bridge:leave", (companyId) => {
+    if (bridgeIsSafeId(companyId)) {
+      socket.leave(`it-company:${companyId}`);
+    }
+  });
 });
 
 // ========================================
