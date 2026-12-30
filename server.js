@@ -915,99 +915,165 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
     if (xaiKey.startsWith("xai-")) {
       const chosenModel =
         selectedModel && String(selectedModel).includes("grok")
-          ? selectedModel
+          ? String(selectedModel).trim()
           : "grok-4.7";
 
-      // Attempt 1: Multimodal Vision + JSON object mode (dual labeled frames in remote desktop)
+      const supportsReasoningEffort = (modelId) =>
+        /^grok-4\.(?:[3-9]|20)|reasoning/i.test(String(modelId || "")) &&
+        !/non-reasoning/i.test(String(modelId || ""));
+
+      const buildGrokBody = ({ messages, temperature = 0.1, includeReasoning = true }) => ({
+        model: chosenModel,
+        response_format: { type: "json_object" },
+        messages,
+        temperature,
+        ...(includeReasoning && supportsReasoningEffort(chosenModel)
+          ? { reasoning_effort: "low" }
+          : {}),
+      });
+
+      const callXaiChat = async (payload, timeoutMs) => {
+        const res = await axios.post(`${XAI_API_URL}/chat/completions`, payload, {
+          headers: {
+            Authorization: `Bearer ${xaiKey}`,
+            "Content-Type": "application/json",
+          },
+          timeout: timeoutMs,
+        });
+        const rawContent = res.data?.choices?.[0]?.message?.content || "";
+        return parseJsonSafe(rawContent);
+      };
+
+      // Attempt 1: Multimodal Vision + JSON object mode (dual labeled frames in remote desktop; previous frame uses detail: "low" to cut latency)
       if (imageUri) {
-        try {
-          const userContent = [];
-          if (hasDistinctPrev && prevImageUri) {
-            userContent.push({
-              type: "text",
-              text: "[FOTOGRAMA ANTERIOR - estado visible antes de la última acción]",
-            });
-            userContent.push({
-              type: "image_url",
-              image_url: { url: prevImageUri, detail: "high" },
-            });
-            userContent.push({
-              type: "text",
-              text: "[FOTOGRAMA ACTUAL - evidencia visual actual para verificar cambios y decidir]",
-            });
-          }
+        const userContent = [];
+        if (hasDistinctPrev && prevImageUri) {
+          userContent.push({
+            type: "text",
+            text: "[FOTOGRAMA ANTERIOR - estado visible antes de la última acción]",
+          });
           userContent.push({
             type: "image_url",
-            image_url: { url: imageUri, detail: "high" },
+            image_url: { url: prevImageUri, detail: "low" },
           });
-          userContent.push({ type: "text", text: userText });
+          userContent.push({
+            type: "text",
+            text: "[FOTOGRAMA ACTUAL - evidencia visual actual para verificar cambios y decidir]",
+          });
+        }
+        userContent.push({
+          type: "image_url",
+          image_url: { url: imageUri, detail: "high" },
+        });
+        userContent.push({ type: "text", text: userText });
 
-          const visionRes = await axios.post(
-            `${XAI_API_URL}/chat/completions`,
-            {
-              model: chosenModel,
-              response_format: { type: "json_object" },
+        let firstVisionErr = null;
+        try {
+          const parsed = await callXaiChat(
+            buildGrokBody({
               messages: [
                 { role: "system", content: systemInstruction },
                 { role: "user", content: userContent },
               ],
               temperature: 0.1,
-            },
-            {
-              headers: {
-                Authorization: `Bearer ${xaiKey}`,
-                "Content-Type": "application/json",
-              },
-              timeout: 30000,
-            }
+              includeReasoning: true,
+            }),
+            75000
           );
-
-          const rawContent = visionRes.data?.choices?.[0]?.message?.content || "";
-          const parsed = parseJsonSafe(rawContent);
           if (parsed && typeof parsed === "object") {
             parsedDecision = parsed;
             parsedDecision.provider = "xAI Grok 4.7 Vision";
           }
         } catch (err) {
+          firstVisionErr = err;
           console.warn(
-            "⚠️ Error llamando a xAI Grok Vision (usando respaldo texto):",
+            "⚠️ Error llamando a xAI Grok Vision (intentando recuperación rápida):",
             err?.response?.data || err?.message
           );
           parsedDecision = null;
+        }
+
+        // Attempt 1b: Fast single-frame vision recovery (handles 400 reasoning_effort mismatch or slow dual/high-detail timeouts before degrading to text-only)
+        if (!parsedDecision) {
+          const isBadParam = firstVisionErr?.response?.status === 400;
+          try {
+            const singleContent = [
+              {
+                type: "image_url",
+                image_url: { url: imageUri, detail: "auto" },
+              },
+              { type: "text", text: userText },
+            ];
+            const parsed = await callXaiChat(
+              buildGrokBody({
+                messages: [
+                  { role: "system", content: systemInstruction },
+                  { role: "user", content: singleContent },
+                ],
+                temperature: 0.1,
+                includeReasoning: !isBadParam,
+              }),
+              45000
+            );
+            if (parsed && typeof parsed === "object") {
+              parsedDecision = parsed;
+              parsedDecision.provider = "xAI Grok 4.7 Vision";
+            }
+          } catch (retryErr) {
+            console.warn(
+              "⚠️ Error llamando a xAI Grok Vision (usando respaldo texto):",
+              retryErr?.response?.data || retryErr?.message
+            );
+            parsedDecision = null;
+          }
         }
       }
 
       // Attempt 2: Text-only fallback
       if (!parsedDecision) {
         try {
-          const grokRes = await axios.post(
-            `${XAI_API_URL}/chat/completions`,
-            {
-              model: chosenModel,
+          const parsed = await callXaiChat(
+            buildGrokBody({
               messages: [
                 { role: "system", content: systemInstruction },
                 { role: "user", content: userText },
               ],
               temperature: 0.15,
-            },
-            {
-              headers: {
-                Authorization: `Bearer ${xaiKey}`,
-                "Content-Type": "application/json",
-              },
-              timeout: 25000,
-            }
+              includeReasoning: true,
+            }),
+            45000
           );
-
-          const rawContent = grokRes.data?.choices?.[0]?.message?.content || "";
-          const parsed = parseJsonSafe(rawContent);
           if (parsed && typeof parsed === "object") {
             parsedDecision = parsed;
             parsedDecision.provider = "xAI Grok 4.7";
           }
         } catch (err) {
-          console.warn("⚠️ Error llamando a xAI Grok:", err?.response?.data || err?.message);
-          parsedDecision = null;
+          const status = err?.response?.status;
+          if (status === 400 && supportsReasoningEffort(chosenModel)) {
+            try {
+              const parsed = await callXaiChat(
+                buildGrokBody({
+                  messages: [
+                    { role: "system", content: systemInstruction },
+                    { role: "user", content: userText },
+                  ],
+                  temperature: 0.15,
+                  includeReasoning: false,
+                }),
+                45000
+              );
+              if (parsed && typeof parsed === "object") {
+                parsedDecision = parsed;
+                parsedDecision.provider = "xAI Grok 4.7";
+              }
+            } catch (retryErr) {
+              console.warn("⚠️ Error llamando a xAI Grok:", retryErr?.response?.data || retryErr?.message);
+              parsedDecision = null;
+            }
+          } else {
+            console.warn("⚠️ Error llamando a xAI Grok:", err?.response?.data || err?.message);
+            parsedDecision = null;
+          }
         }
       }
     }
@@ -1023,7 +1089,7 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
           });
           userContent.push({
             type: "image_url",
-            image_url: { url: prevImageUri, detail: "high" },
+            image_url: { url: prevImageUri, detail: "low" },
           });
           userContent.push({
             type: "text",
@@ -1054,7 +1120,7 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
               Authorization: `Bearer ${openaiKey}`,
               "Content-Type": "application/json",
             },
-            timeout: 30000,
+            timeout: 45000,
           }
         );
         const raw = oaiRes.data?.choices?.[0]?.message?.content || "";
