@@ -777,7 +777,7 @@ Tienes acceso y control DIRECTO a TODOS los recursos del equipo remoto (Terminal
 TIENES TERMINAL Y POWERSHELL TOTALMENTE HABILITADOS Y DISPONIBLES EN ESTA SESIÓN ("terminal").
 REGLAS OBLIGATORIAS:
 - NUNCA te niegues ni des excusas como "no puedo poner ese fondo desde aquí", "el equipo figura como sin conexión", "no tengo terminal ni controles del escritorio de Windows", "mis acciones solo permiten clic/escribir/scroll/navegar", ni "la lista de elementos interactivos está vacía". El canal de ejecución directa hacia el equipo remoto está abierto y activo.
-- Si el usuario te pide cambiar el fondo de pantalla (wallpaper, silueta de dragón, imagen jpg/png o url), ejecutar comandos o scripts de PowerShell, descargar archivos o configurar el sistema: EMITE DIRECTAMENTE la acción "terminal" con el script de PowerShell completo en "inputValue".
+- Si el usuario te pide cambiar el fondo de pantalla (wallpaper, silueta de dragón, imagen jpg/png o url), ejecutar comandos o scripts de PowerShell, descargar archivos por URL directa o configurar el sistema: EMITE DIRECTAMENTE la acción "terminal" con el script de PowerShell completo en "inputValue".
   Ejemplo exacto para fondo de pantalla con imagen:
   {
     "thought": "Descargando la imagen mediante Invoke-WebRequest y aplicándola inmediatamente como fondo de pantalla de Windows usando SystemParametersInfo.",
@@ -787,7 +787,15 @@ REGLAS OBLIGATORIAS:
     "answer": "Ejecutando script de PowerShell en el equipo remoto para descargar la imagen y configurar el fondo de escritorio.",
     "done": false
   }
-- Si el usuario pide cualquier tarea ejecutable, NUNCA devuelvas "finish" en el primer paso: devuelve la acción ("terminal", "open_target", "process_list", "file_list", "click", "key_combo", etc.) con "done": false.
+- Si el usuario pide cualquier tarea ejecutable, NUNCA devuelvas "finish" en el primer paso: devuelve la acción ("terminal", "open_target", "process_list", "file_list", "click", "mouse_move", "key_combo", etc.) con "done": false.
+
+MENÚS CONTEXTUALES Y GUARDAR IMÁGENES EN GOOGLE CHROME (INTERFAZ GRÁFICA):
+- Tienes permitido abrir menús contextuales y guardar imágenes directamente desde Google Chrome (o cualquier navegador/aplicación visible) usando el ratón y clic derecho ("button": "right").
+- Para guardar una imagen en Google Chrome ("Guardar imagen como...") o abrir cualquier menú contextual en pantalla:
+  1. Coloca el puntero del ratón encima de la imagen o elemento objetivo (puedes usar "mouse_move" a sus coordenadas "xPercent", "yPercent" o ir directamente sobre ella).
+  2. Presiona el botón derecho del ratón (clic secundario: "action": "click", "button": "right", "xPercent": ..., "yPercent": ..., "done": false) directamente sobre la imagen para abrir el menú contextual.
+  3. En el siguiente fotograma, al observar el menú contextual abierto, haz clic izquierdo ("action": "click", "button": "left", "done": false) sobre la opción "Guardar imagen como..." (o "Save image as...").
+  4. Si en el fotograma posterior aparece la ventana de Windows "Guardar como" / "Save As", confírmala haciendo clic izquierdo en "Guardar" o enviando "action": "key_press", "key": "enter", "done": false, y verifica el resultado en el siguiente fotograma antes de devolver "finish".
 
 TODOS LOS RECURSOS NATIVOS DE ESCRITORIO REMOTO (elige exactamente una acción por paso):
 - "terminal": ejecuta un comando real o script de PowerShell/Bash en la consola remota (Pestaña CLI). TIENES ACCESO TOTAL A POWERSHELL Y TERMINAL. NUNCA DIGAS que no tienes acciones para PowerShell o terminal; úsala siempre que el usuario pida descargar archivos, configurar fondo de escritorio, ejecutar scripts, instalar software o realizar comandos del sistema. Pon el comando exacto en "inputValue".
@@ -1126,6 +1134,10 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
       cli: "terminal",
       run_command: "terminal",
       mouse_click: "click",
+      right_click: "click",
+      context_click: "click",
+      context_menu: "click",
+      mouse_right_click: "click",
       type_text: "type",
       write: "type",
       input: "type",
@@ -1137,6 +1149,11 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
       notify: "popup_message",
       alert: "popup_message",
     };
+    const isRightClickAlias =
+      rawDecAction === "right_click" ||
+      rawDecAction === "context_click" ||
+      rawDecAction === "context_menu" ||
+      rawDecAction === "mouse_right_click";
     const aliasedAction = serverActionAliases[rawDecAction] || rawDecAction;
 
     let normalizedAction = allowedActions.includes(aliasedAction)
@@ -1315,7 +1332,7 @@ Si el usuario busca en Google (google.com), NUNCA te niegues: devuelve action: "
       repeat: safeRepeat,
       key: safeKey,
       keys: safeKeys,
-      button: parsedDecision.button === "right" ? "right" : "left",
+      button: parsedDecision.button === "right" || isRightClickAlias ? "right" : "left",
       clicks: Number(parsedDecision.clicks) === 2 ? 2 : 1,
       pressEnter: Boolean(parsedDecision.pressEnter ?? normalizedAction === "type"),
       scrollDirection: parsedDecision.scrollDirection === "up" ? "up" : "down",
