@@ -47,6 +47,9 @@ app.use(express.urlencoded({
 // ========================================
 
 app.use((req, res, next) => {
+  if (req.originalUrl && req.originalUrl.startsWith("/api/it-tools/bridge/remote/")) {
+    return next();
+  }
   console.log("\n=================================");
   console.log("📥 NUEVA PETICIÓN");
   console.log("=================================");
@@ -1227,7 +1230,7 @@ const buildCompactPythonBridgeScript = (config) => {
 
   return `#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import getpass, hashlib, json, os, platform, socket, subprocess, time, urllib.error, urllib.request, uuid
+import getpass, hashlib, json, os, platform, re, shutil, socket, subprocess, time, urllib.error, urllib.request, uuid
 
 CONFIG = json.loads(${encodedConfigLiteral})
 
@@ -1261,7 +1264,7 @@ def build_payload(action="heartbeat"):
         "os_user": getpass.getuser(),
         "cpu_cores": os.cpu_count() or 1,
         "ip": get_ip(),
-        "agent_version": "2.0.0-compact",
+        "agent_version": "2.1.0-compact",
         "report_interval_sec": CONFIG.get("interval_sec", 5),
     }
 
@@ -1270,17 +1273,53 @@ def post_json(url, data, headers):
     with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status
 
+def exec_remote_cmd(payload):
+    command = str((payload or {}).get("command") or "").strip()[:16000]
+    shell_mode = str((payload or {}).get("shell") or "").strip().lower()
+    req_cwd = str((payload or {}).get("cwd") or "").strip()
+    run_cwd = req_cwd if (req_cwd and os.path.isdir(req_cwd)) else None
+    if not command:
+        return False, "Comando vacio.", ""
+    kw = {"capture_output": True, "text": True, "timeout": 25, "encoding": "utf-8", "errors": "replace", "stdin": subprocess.DEVNULL}
+    if run_cwd:
+        kw["cwd"] = run_cwd
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        ps_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; try { " + command + " } finally { Write-Output ''; Write-Output ('__IT_PWD__:' + (Get-Location).Path) }"
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script], **kw)
+    elif shell_mode == "powershell":
+        pwsh_bin = shutil.which("pwsh")
+        if not pwsh_bin:
+            return False, "PowerShell (pwsh) no esta instalado en este equipo Linux/macOS.", run_cwd or ""
+        ps_script = "try { " + command + " } finally { Write-Output ''; Write-Output ('__IT_PWD__:' + (Get-Location).Path) }"
+        p = subprocess.run([pwsh_bin, "-NoProfile", "-NonInteractive", "-Command", ps_script], **kw)
+    else:
+        p = subprocess.run(["sh", "-c", command], **kw)
+    raw_out = p.stdout or ""
+    next_cwd = run_cwd or ""
+    m = re.search(r"__IT_PWD__:([^\\r\\n]+)\\s*$", raw_out)
+    if m:
+        next_cwd = m.group(1).strip()
+        raw_out = raw_out[:m.start()].rstrip()
+    out = (raw_out + (("\\n" + p.stderr) if p.stderr else "")).strip()
+    return p.returncode == 0, (out[:16000] or "(Sin salida)"), next_cwd
+
 def main():
     dev_id = get_device_id()
     interval = max(2, int(CONFIG.get("interval_sec", 5)))
+    last_hb = 0.0
     while True:
-        payload = build_payload("heartbeat")
+        now = time.time()
         try:
-            post_json(
-                CONFIG["server_url"] + "/api/it-tools/bridge/report",
-                payload,
-                {"Content-Type": "application/json", "X-Bridge-Token": CONFIG["bridge_token"]},
-            )
+            if now - last_hb >= interval:
+                last_hb = now
+                post_json(
+                    CONFIG["server_url"] + "/api/it-tools/bridge/report",
+                    build_payload("heartbeat"),
+                    {"Content-Type": "application/json", "X-Bridge-Token": CONFIG["bridge_token"]},
+                )
             if CONFIG.get("allow_remote_control", True):
                 poll_url = CONFIG["server_url"] + f"/api/it-tools/bridge/remote/poll?companyId={CONFIG['company_id']}&deviceId={dev_id}"
                 req = urllib.request.Request(poll_url, headers={"X-Bridge-Token": CONFIG["bridge_token"]})
@@ -1288,17 +1327,26 @@ def main():
                     info = json.loads(resp.read().decode("utf-8"))
                     for cmd in info.get("commands", []):
                         if cmd.get("type") == "terminal_exec":
-                            c = (cmd.get("payload") or {}).get("command", "")
-                            p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=25)
-                            out = (p.stdout or "") + (p.stderr or "")
+                            ok, out, cwd = exec_remote_cmd(cmd.get("payload") or {})
                             post_json(
                                 CONFIG["server_url"] + "/api/it-tools/bridge/remote/result",
-                                {"company_id": CONFIG["company_id"], "device_id": dev_id, "result": {"id": cmd.get("id"), "ok": p.returncode == 0, "output": out[:4000]}},
+                                {
+                                    "company_id": CONFIG["company_id"],
+                                    "device_id": dev_id,
+                                    "result": {
+                                        "id": cmd.get("id"),
+                                        "type": "terminal_exec",
+                                        "ok": ok,
+                                        "message": "OK" if ok else "Error",
+                                        "data": {"output": out, "cwd": cwd},
+                                        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                    },
+                                },
                                 {"Content-Type": "application/json", "X-Bridge-Token": CONFIG["bridge_token"]},
                             )
         except Exception:
             pass
-        time.sleep(interval)
+        time.sleep(0.25 if CONFIG.get("allow_remote_control", True) else interval)
 
 if __name__ == "__main__":
     main()
@@ -1308,10 +1356,19 @@ if __name__ == "__main__":
 const bridgeLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 900,
+  skip: (req) => req.path.startsWith("/remote/"),
   message: { ok: false, error: "Límite de reportes alcanzado temporalmente. Reintenta en unos segundos." },
   validate: false,
 });
 app.use("/api/it-tools/bridge", bridgeLimiter);
+
+const bridgeRemoteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30000,
+  message: { ok: false, error: "Demasiadas peticiones de Escritorio Remoto temporalmente." },
+  validate: false,
+});
+app.use("/api/it-tools/bridge/remote", bridgeRemoteLimiter);
 
 const bridgeSessionLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -1572,8 +1629,37 @@ app.post("/api/it-tools/bridge/remote/action", async (req, res) => {
   };
   if (type === "mouse_move") {
     bucket.commands = bucket.commands.filter((c) => c.type !== "mouse_move");
+    bucket.commands.push(cmd);
+  } else if (type === "mouse_scroll" && bucket.commands.length > 0 && bucket.commands[bucket.commands.length - 1].type === "mouse_scroll") {
+    const prev = bucket.commands[bucket.commands.length - 1];
+    prev.payload = {
+      ...prev.payload,
+      delta: Math.max(-18, Math.min(18, Number(prev.payload?.delta || 0) + Number(cmd.payload?.delta || 0))),
+      delta_x: Math.max(-18, Math.min(18, Number(prev.payload?.delta_x || 0) + Number(cmd.payload?.delta_x || 0))),
+      x: cmd.payload?.x ?? prev.payload?.x,
+      y: cmd.payload?.y ?? prev.payload?.y,
+    };
+  } else if (
+    type === "type_text" &&
+    !cmd.payload?.press_enter &&
+    bucket.commands.length > 0 &&
+    bucket.commands[bucket.commands.length - 1].type === "type_text" &&
+    !bucket.commands[bucket.commands.length - 1].payload?.press_enter &&
+    String(bucket.commands[bucket.commands.length - 1].payload?.text || "").length < 240
+  ) {
+    const prev = bucket.commands[bucket.commands.length - 1];
+    prev.payload = {
+      ...prev.payload,
+      text: String(prev.payload?.text || "") + String(cmd.payload?.text || ""),
+    };
+  } else {
+    // Discard stale hover-only mouse_move before clicks/keys so cursor never jumps backwards
+    bucket.commands = bucket.commands.filter((c) => c.type !== "mouse_move");
+    bucket.commands.push(cmd);
   }
-  bucket.commands = [...bucket.commands.slice(-29), cmd];
+  if (bucket.commands.length > 35) {
+    bucket.commands = bucket.commands.slice(-35);
+  }
   return res.json({ ok: true, id: cmd.id });
 });
 
@@ -1609,7 +1695,7 @@ app.get("/api/it-tools/bridge/remote/poll", (req, res) => {
   if (!active && bucket.session?.active) {
     bucket.session = { ...bucket.session, active: false };
   }
-  const queued = active ? bucket.commands.splice(0, 20) : [];
+  const queued = active ? bucket.commands.splice(0, 40) : [];
   return res.json({
     ok: true,
     session: active ? bucket.session : { active: false },
@@ -1628,7 +1714,7 @@ app.post("/api/it-tools/bridge/remote/frame", (req, res) => {
     return res.status(401).json({ ok: false, error: "Token del puente inválido." });
   }
   const rawFrame = req.body?.frame;
-  if (!rawFrame || typeof rawFrame.data_url !== "string" || !rawFrame.data_url.startsWith("data:image/jpeg;base64,")) {
+  if (!rawFrame || typeof rawFrame.data_url !== "string" || !rawFrame.data_url.startsWith("data:image/")) {
     return res.status(400).json({ ok: false, error: "Fotograma inválido." });
   }
   if (rawFrame.data_url.length > 700000) {
